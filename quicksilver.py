@@ -165,6 +165,17 @@ def content_blocker_json():
     return json.dumps(rules)
 
 
+WEB_SCHEMES = {"http", "https", "file", "data", "about", "blob", "ftp", "javascript", "ws", "wss", "view-source", "quicksilver", "quicksilver-proceed", "chrome-extension", "moz-extension"}
+APP_HELP = {"roblox-studio-auth": ("Roblox Studio", "org.vinegarhq.Vinegar"), "roblox-studio": ("Roblox Studio", "org.vinegarhq.Vinegar"),
+            "roblox-player": ("Roblox", "org.vinegarhq.Sober"), "roblox": ("Roblox", "org.vinegarhq.Sober")}
+
+
+def app_scheme(uri):
+    """The scheme of a link meant for another app (roblox-studio-auth:, mailto:, steam:...), or None for a web page."""
+    m = re.match(r"^([a-z][a-z0-9+.-]*):", uri, re.I)
+    return m.group(1).lower() if m and m.group(1).lower() not in WEB_SCHEMES else None
+
+
 def to_url(text):
     """Address-bar text → URL, or None when it should be searched."""
     s = text.strip()
@@ -178,6 +189,8 @@ def to_url(text):
         return s
     if re.search(r"\s", s):
         return None
+    if app_scheme(s) and not re.match(r"^[\w.-]+:\d", s) and (s.split(":", 1)[0].lower() in APP_HELP or Gio.AppInfo.get_default_for_uri_scheme(s.split(":", 1)[0].lower())):
+        return s   # an app link (it can carry a sign-in code): opened by that app, never searched
     if re.match(r"^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\])(:\d+)?([/?#].*)?$", s, re.I):
         return "http://" + s
     if re.match(r"^[\w-]+(\.[\w-]+)*\.[a-z][a-z0-9-]{1,62}(:\d+)?([/?#].*)?$", s, re.I):
@@ -730,6 +743,10 @@ class Tab:
             uri = action.get_request().get_uri()
             if self.win.lockdown is self and not uri.startswith("quicksilver://cinnabar/forms.html"):   # Lockdown: the test page only
                 decision.ignore(); return True
+            if app_scheme(uri):
+                decision.ignore()
+                self.app.open_app_link(uri, self, typed=id(view) in self.app.trusted_nav)
+                return True
             if uri.startswith("quicksilver-proceed:"):
                 target = urllib.parse.unquote(uri.split(":", 1)[1])
                 host = urllib.parse.urlsplit(target).hostname or ""
@@ -1157,6 +1174,12 @@ def import_browser_data(source):
     else:
         raise ValueError("Unknown browser")
     return {"bookmarks": marks, "history": visits}
+
+
+def subprocess_run(argv):
+    import subprocess
+    try: subprocess.Popen(argv, start_new_session=True)
+    except OSError: pass
 
 
 def subprocess_open(path):
@@ -2334,6 +2357,27 @@ class Quicksilver(Gtk.Application):
         w = self.new_window(private=tab.win.private, url=False)
         w.open_tab(tab.uri)
         tab.win.close_tab(tab)
+
+    def open_app_link(self, uri, tab, typed=False):
+        """A link for another app: open it with the app this computer has for it. A page has to ask first, like other browsers."""
+        sch = app_scheme(uri); app = Gio.AppInfo.get_default_for_uri_scheme(sch)
+        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(tab.view.get_uri() or ""))
+        allowed = self.__dict__.setdefault("app_link_ok", set())
+        def go(remember=False):
+            if remember: allowed.add((origin, sch))
+            try: Gio.AppInfo.launch_default_for_uri(uri, None)
+            except GLib.Error as e: tab.win.ask(tab, f"{app.get_display_name() if app else 'The app'} couldn't open that link: {e.message}", [("OK", lambda _r: None)])
+        if app is None:
+            name, appid = APP_HELP.get(sch, (None, None))
+            if appid:
+                tab.win.ask(tab, f"This is a {name} link, and {name} isn't installed. Install it, then open the link again.",
+                            [(f"Install {name}", lambda _r: subprocess_run(["mercury", "-c", f"install {appid}"])), ("Not now", lambda _r: None)])
+            else:
+                tab.win.ask(tab, f"No app on this computer opens {sch}: links.", [("OK", lambda _r: None)])
+            return
+        if typed or (origin, sch) in allowed: go(); return
+        who = urllib.parse.urlsplit(origin).netloc or "This page"
+        tab.win.ask(tab, f"{who} wants to open {app.get_display_name()}.", [(f"Open {app.get_display_name()}", go), ("Cancel", lambda _r: None)], remember=True)
 
     def search_url(self, query, engine=None):
         tpl = ENGINES.get(engine or self.prefs["engine"], ENGINES["Google"])[0]
