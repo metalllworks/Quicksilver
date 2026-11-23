@@ -1,0 +1,64 @@
+html, body { height: 100%; margin: 0; }
+body { display: grid; place-items: center; padding: 16px; box-sizing: border-box; background: #0b0f0d; color: var(--text); font-family: var(--font); overflow: auto; }
+#bg { position: fixed; inset: 0; background: #0b0f0d url("../home/fern.jpg") center / cover no-repeat; filter: brightness(.55) saturate(.9); transform: scale(1.03); }
+#card { position: relative; width: min(620px, 100%); padding: 30px 36px 30px; border-radius: 28px; border: 1px solid rgba(255,255,255,.14); background: linear-gradient(180deg, rgba(30,40,35,.55), rgba(12,18,16,.62)); backdrop-filter: blur(34px) saturate(1.7); -webkit-backdrop-filter: blur(34px) saturate(1.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 30px 90px rgba(0,0,0,.5); animation: sheet-in .5s var(--spring) both; }
+#dots { list-style: none; display: flex; gap: 6px; padding: 0; margin: 0 0 22px; }
+#dots li { width: 22px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.14); transition: background .2s, width .2s; }
+#dots li.done { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+#dots li.on { width: 38px; background: var(--accent); }
+#step { animation: in .22s ease-out; }
+@keyframes in { from { opacity: 0; transform: translateY(6px); } }
+.hero { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.hero img { width: 54px; height: 54px; }
+h1 { font-size: 26px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 8px; }
+p.lead { color: var(--text-2); font-size: 15px; line-height: 1.55; margin: 0 0 22px; }
+.actions { display: flex; align-items: center; gap: 10px; margin-top: 26px; flex-wrap: wrap; }
+.actions .grow { flex: 1; }
+.btn { height: 40px; padding: 0 22px; border-radius: 999px; border: 1px solid var(--border-strong); background: rgba(255,255,255,.05); color: var(--text); font: 500 14px var(--font); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; text-decoration: none; }
+.btn:hover { background: rgba(255,255,255,.1); transform: translateY(-1px); }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.link { border-color: transparent; background: none; color: var(--text-2); padding: 0 8px; }
+.btn.link:hover { color: var(--text); background: none; text-decoration: underline; }
+.btn:disabled { opacity: .55; cursor: default; }
+
+/* Cinnabar sign-in step */
+.cin { position: relative; border-radius: 14px; overflow: hidden; padding: 26px 24px 22px; margin-bottom: 18px; background: #050404 url("quicksilver://cinnabar/assets/bg.jpg") center / cover; border: 1px solid rgba(255,120,80,.25); }
+.cin::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.15), rgba(0,0,0,.55)); }
+.cin > * { position: relative; z-index: 1; }
+.cin img.logo { height: 40px; display: block; margin-bottom: 12px; }
+.cin p { margin: 0; color: #f6e2dc; font-size: 15px; }
+ul.perks { list-style: none; padding: 0; margin: 0 0 6px; display: grid; gap: 12px; }
+ul.perks li { display: flex; gap: 12px; align-items: flex-start; color: var(--text-2); font-size: 14px; line-height: 1.45; }
+ul.perks li b { color: var(--text); font-weight: 600; display: block; }
+ul.perks .ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: rgba(226,54,31,.16); }
+ul.perks .ic svg { width: 18px; height: 18px; }
+.btn.cinnabar { background: linear-gradient(135deg, #e2361f, #f05a1f); border-color: transparent; color: #fff; font-weight: 600; }
+.btn.cinnabar img { width: 20px; height: 20px; }
+.signed { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(95, 211, 154, .1); border: 1px solid rgba(95, 211, 154, .3); }
+.signed .av { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: #e2361f; color: #fff; text-transform: uppercase; }
+.signed small { display: block; color: var(--text-2); }
+
+/* choices */
+.choices { display: grid; gap: 8px; }
+.choices.cols { grid-template-columns: repeat(3, 1fr); }
+.choice { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,.03); cursor: pointer; text-align: left; color: var(--text); font: 14px var(--font); }
+.choice:hover { background: rgba(255,255,255,.06); }
+.choice[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.choice .radio { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--text-3); flex: none; }
+.choice[aria-checked="true"] .radio { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
+.choice small { color: var(--text-3); margin-left: auto; }
+.label { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 18px 0 8px; }
+.swatches { display: flex; gap: 10px; }
+.swatches button { width: 44px; height: 44px; border-radius: 12px; border: 2px solid transparent; cursor: pointer; }
+.swatches button[aria-pressed="true"] { border-color: #fff; }
+.result { margin-top: 12px; font-size: 14px; color: var(--text-2); min-height: 20px; }
+.result.ok { color: var(--ok); }
+.result.err { color: var(--danger); }
+.summary { display: grid; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+.summary li { display: flex; gap: 10px; color: var(--text-2); font-size: 14px; }
+.summary li::before { content: "✓"; color: var(--ok); font-weight: 700; }
+@media (max-width: 520px) { #card { padding: 22px 18px; } .choices.cols { grid-template-columns: 1fr; } }
+h1 .beta, .beta { display: inline-block; vertical-align: middle; margin-left: 8px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+p.lead.small { font-size: 13px; margin-top: -12px; }

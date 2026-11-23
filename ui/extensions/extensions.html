@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en" data-mode="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Extensions</title>
+  <link rel="icon" href="../icons/quicksilver.svg">
+  <link rel="stylesheet" href="../lib/base.css">
+  <link rel="stylesheet" href="extensions.css">
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div>
+        <h1>Extensions</h1>
+        <p class="sub">Add extensions made for Chrome, Edge or Firefox. Quicksilver runs them through its own extension engine.</p>
+      </div>
+      <div class="add">
+        <button class="btn" id="from-file">Add from file…</button>
+        <button class="btn" id="from-folder" title="Load an unpacked extension folder (for developers)">Load folder…</button>
+      </div>
+    </header>
+
+    <section class="stores">
+      <a class="store" href="https://chromewebstore.google.com/">
+        <b>Chrome Web Store</b><span>The biggest catalogue. Open an extension, then press “Add to Quicksilver”.</span></a>
+      <a class="store" href="https://addons.mozilla.org/firefox/extensions/">
+        <b>Firefox Add-ons</b><span>Mozilla's reviewed add-ons.</span></a>
+      <a class="store" href="https://microsoftedge.microsoft.com/addons/">
+        <b>Edge Add-ons</b><span>Microsoft's store for Chromium extensions.</span></a>
+    </section>
+
+    <form id="by-url" autocomplete="off">
+      <input class="field" id="url" type="url" placeholder="Or paste an extension's store link" aria-label="Extension store link">
+      <button class="btn primary" type="submit">Add</button>
+    </form>
+    <p id="status" class="status" role="status"></p>
+
+    <ul id="list" aria-label="Installed extensions"></ul>
+    <p class="note">Not supported yet: blocking network requests (most ad blockers' filtering), developer-tools panels, and native-app messaging. Quicksilver's built-in ad blocker works on its own.</p>
+  </main>
+  <script src="../lib/defaults.js"></script>
+  <script src="../lib/qsbridge.js"></script>
+  <script src="../lib/ui.js"></script>
+  <script src="extensions.js"></script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Discover — Quicksilver</title>
+  <link rel="icon" href="../icons/quicksilver.svg">
+  <link rel="stylesheet" href="../lib/base.css">
+  <link rel="stylesheet" href="directory.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" id="home-link" title="Home"><img src="../icons/quicksilver.svg" alt=""><span>Discover</span></a>
+    <div class="search">
+      <span class="i" id="search-icon"></span>
+      <input id="filter" type="search" placeholder="Search 300 websites — name, topic or domain  ( / )" aria-label="Search the directory" autocomplete="off">
+    </div>
+    <span id="count" class="count" aria-live="polite"></span>
+  </header>
+  <div class="layout">
+    <nav id="cats" aria-label="Categories"></nav>
+    <main id="results" aria-live="polite"></main>
+  </div>
+  <script src="../lib/defaults.js"></script>
+  <script src="../lib/qsbridge.js"></script>
+  <script src="../lib/ui.js"></script>
+  <script src="../lib/sites.js"></script>
+  <script src="directory.js"></script>
+</body>
+</html>

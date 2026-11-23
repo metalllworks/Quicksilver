@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>New Tab</title>
+  <link rel="icon" href="../icons/quicksilver.svg">
+  <link rel="stylesheet" href="../lib/base.css">
+  <link rel="stylesheet" href="home.css">
+</head>
+<body>
+  <div id="wallpaper" aria-hidden="true"></div>
+  <div id="dim" aria-hidden="true"></div>
+
+  <main id="home">
+    <section id="clock" aria-label="Clock">
+      <div id="time" class="time"></div>
+      <div id="date" class="date"></div>
+    </section>
+
+    <div id="top-right">
+      <aside id="weather" class="glass panel" hidden aria-label="Weather"></aside>
+      <aside id="upcoming" class="glass panel" aria-labelledby="upcoming-title">
+        <header>
+          <h2 id="upcoming-title">Upcoming this week</h2>
+          <button class="icon-btn" id="add-event" title="Add an event" aria-label="Add an event"></button>
+        </header>
+        <ul id="event-list"></ul>
+      </aside>
+    </div>
+
+    <section id="tiles-wrap" aria-label="Bookmarks">
+      <nav id="crumbs" hidden></nav>
+      <div id="tiles" role="list"></div>
+    </section>
+
+    <form id="search" class="glass" role="search" autocomplete="off">
+      <span id="search-engine-icon" aria-hidden="true"></span>
+      <input id="q" type="text" spellcheck="false" aria-label="Search or enter address" aria-autocomplete="list" aria-controls="suggestions">
+      <ul id="suggestions" class="glass-strong" role="listbox" hidden></ul>
+    </form>
+
+    <footer id="footer">
+      <p id="tip"></p>
+      <div id="corner">
+        <button class="glass corner-btn" id="open-directory" title="Discover websites (Alt+Shift+D)"><span class="i"></span><span>Discover</span></button>
+        <button class="glass corner-btn" id="open-quick" title="Customize home"><span class="i"></span><span>Customize</span></button>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Quick settings drawer -->
+  <aside id="drawer" class="glass-strong" aria-label="Quick settings" hidden>
+    <header><h2>Quick settings</h2><button class="icon-btn" id="close-drawer" aria-label="Close"></button></header>
+    <div class="drawer-body">
+      <section>
+        <h3>Wallpaper</h3>
+        <div class="swatches"><button type="button" id="wp-fern" title="Fern" aria-label="Fern photo wallpaper" style="background-image:url(fern.jpg)"></button></div>
+        <div class="wp-row">
+          <label class="btn small" for="wp-file">Upload image…</label>
+          <input id="wp-file" type="file" accept="image/*" hidden>
+          <label class="row small-gap">Solid <input id="wp-color" type="color"></label>
+          <label class="row small-gap">Gradient <input id="wp-grad-a" type="color"><input id="wp-grad-b" type="color"></label>
+        </div>
+        <label class="slider">Dim <input id="wp-dim" type="range" min="0" max="0.8" step="0.05"></label>
+        <label class="slider">Blur <input id="wp-blur" type="range" min="0" max="24" step="1"></label>
+      </section>
+      <section>
+        <h3>Theme</h3>
+        <div class="seg" id="mode-seg" role="radiogroup" aria-label="Theme mode">
+          <button data-v="dark" role="radio">Dark</button><button data-v="light" role="radio">Light</button><button data-v="system" role="radio">System</button>
+        </div>
+        <div id="accent-swatches" class="swatches small"></div>
+        <label class="row toggle">Colour the browser interface <input type="checkbox" class="switch" id="apply-browser"></label>
+      </section>
+      <section>
+        <h3>Clock</h3>
+        <div class="seg" id="clock-seg" role="radiogroup" aria-label="Clock format">
+          <button data-v="auto" role="radio">Auto</button><button data-v="12" role="radio">12-hour</button><button data-v="24" role="radio">24-hour</button>
+        </div>
+        <label class="row toggle">Show seconds <input type="checkbox" class="switch" data-setting="clock.seconds"></label>
+        <label class="row toggle">Show date <input type="checkbox" class="switch" data-setting="clock.showDate"></label>
+      </section>
+      <section>
+        <h3>Widgets</h3>
+        <label class="row toggle">Upcoming events <input type="checkbox" class="switch" data-setting="home.showEvents"></label>
+        <label class="row toggle">Bookmarks <input type="checkbox" class="switch" data-setting="home.showBookmarks"></label>
+        <label class="row toggle">Search bar <input type="checkbox" class="switch" data-setting="home.showSearch"></label>
+        <label class="row toggle">Search suggestions <input type="checkbox" class="switch" data-setting="home.suggestions"></label>
+        <label class="row toggle">Tips <input type="checkbox" class="switch" data-setting="home.showTips"></label>
+        <label class="row toggle">Weather <input type="checkbox" class="switch" data-setting="home.showWeather"></label>
+        <div id="weather-opts" class="sub">
+          <label class="label" for="weather-city">Weather location (blank = detect)</label>
+          <div class="row small-gap"><input id="weather-city" class="field" placeholder="e.g. Lisbon"><button class="btn small" id="weather-save" type="button">Set</button></div>
+          <div class="seg compact" id="units-seg"><button data-v="celsius">°C</button><button data-v="fahrenheit">°F</button></div>
+        </div>
+        <label class="label" for="home-engine">Home search engine</label>
+        <select id="home-engine" class="field"></select>
+      </section>
+      <section>
+        <h3>Upcoming events</h3>
+        <ul id="event-manage" class="manage"></ul>
+        <button class="btn small" id="add-event-2" type="button">Add event</button>
+        <h4>Calendar subscriptions (iCal)</h4>
+        <ul id="feed-list" class="manage"></ul>
+        <form id="feed-form" class="row small-gap">
+          <input id="feed-url" class="field" type="url" placeholder="https://… or webcal://… .ics address" required>
+          <button class="btn small" type="submit">Add</button>
+        </form>
+        <p class="hint">Works with the "secret iCal address" from Google Calendar, Outlook, Proton, Nextcloud and others. Feeds refresh every 30 minutes.</p>
+      </section>
+      <p class="hint">Everything else — privacy, passwords, downloads, history, search engines, permissions, fonts, performance — is in the toolbar's ⚙ Settings.</p>
+    </div>
+  </aside>
+
+  <!-- Bookmark editor -->
+  <dialog id="bm-dialog">
+    <form method="dialog" id="bm-form">
+      <h3 id="bm-title">New bookmark</h3>
+      <div class="seg compact" id="bm-kind"><button type="button" data-v="bookmark">Bookmark</button><button type="button" data-v="folder">Folder</button></div>
+      <div><label class="label" for="bm-name">Name</label><input id="bm-name" class="field" required maxlength="200"></div>
+      <div id="bm-url-row"><label class="label" for="bm-url">URL</label><input id="bm-url" class="field" placeholder="example.com"></div>
+      <div><label class="label" for="bm-folder">Folder</label><select id="bm-folder" class="field"></select></div>
+      <p id="bm-error" class="error" hidden></p>
+      <div class="actions"><button type="button" class="btn danger" id="bm-delete" hidden>Delete</button><span class="spacer"></span>
+        <button type="button" class="btn" value="cancel" id="bm-cancel">Cancel</button><button class="btn primary" id="bm-save" value="save">Save</button></div>
+    </form>
+  </dialog>
+
+  <!-- Event editor -->
+  <dialog id="ev-dialog">
+    <form method="dialog" id="ev-form">
+      <h3 id="ev-title-h">New event</h3>
+      <div><label class="label" for="ev-title">Title</label><input id="ev-title" class="field" required maxlength="140"></div>
+      <div class="row small-gap">
+        <div style="flex:1"><label class="label" for="ev-date">Date</label><input id="ev-date" class="field" type="date" required></div>
+        <div style="flex:1"><label class="label" for="ev-time">Time (optional)</label><input id="ev-time" class="field" type="time"></div>
+      </div>
+      <div><label class="label" for="ev-repeat">Repeat</label>
+        <select id="ev-repeat" class="field"><option value="none">Does not repeat</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option></select></div>
+      <div class="actions"><button type="button" class="btn danger" id="ev-delete" hidden>Delete</button><span class="spacer"></span>
+        <button type="button" class="btn" id="ev-cancel">Cancel</button><button class="btn primary" value="save">Save</button></div>
+    </form>
+  </dialog>
+
+  <menu id="ctx" class="glass-strong" hidden role="menu"></menu>
+
+  <script src="../lib/defaults.js"></script>
+  <script src="../lib/qsbridge.js"></script>
+  <script src="../lib/ics.js"></script>
+  <script src="../lib/ui.js"></script>
+  <script src="home.js"></script>
+</body>
+</html>

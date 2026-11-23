@@ -1,0 +1,23 @@
+{
+  "name": "quicksilver",
+  "productName": "Quicksilver",
+  "version": "2.1.0",
+  "description": "A fast, private web browser.",
+  "author": "Metalworks",
+  "license": "SEE LICENSE IN LICENSE",
+  "main": "main.js",
+  "devDependencies": {
+    "electron": "44.10.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "app.quicksilver.Browser",
+    "productName": "Quicksilver",
+    "files": ["main.js", "preload.js", "chrome.html", "chrome.css", "chrome.js", "newtab.html", "blocklist.json", "orange.png", "icon.png"],
+    "icon": "icon.png",
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "artifactName": "Quicksilver Setup ${version}.exe" },
+    "mac": { "target": [{ "target": "dir", "arch": ["x64", "arm64"] }], "category": "public.app-category.productivity", "identity": null },
+    "linux": { "target": [{ "target": "dir", "arch": ["x64"] }] }
+  }
+}

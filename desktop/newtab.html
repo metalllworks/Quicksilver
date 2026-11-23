@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New Tab</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 15px system-ui, -apple-system, "Segoe UI", sans-serif; color: #e4ece7;
+    background: radial-gradient(ellipse at 50% 0%, #1b2a23, #0a0e0c 70%); }
+  @media (prefers-color-scheme: light) { html, body { color: #17201b; background: radial-gradient(ellipse at 50% 0%, #ffffff, #e9eeeb 70%); } }
+  main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+  img { width: 96px; height: 96px; filter: drop-shadow(0 8px 24px rgba(0,0,0,.35)); }
+  h1 { margin: 0; font-weight: 600; letter-spacing: .02em; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 120px); gap: 14px; }
+  a { display: flex; align-items: center; justify-content: center; height: 64px; border-radius: 16px; color: inherit; text-decoration: none;
+    background: linear-gradient(rgba(255,255,255,.10), rgba(255,255,255,.035)); border: 1px solid rgba(255,255,255,.11);
+    box-shadow: inset 0 1px rgba(255,255,255,.2), 0 2px 8px rgba(0,0,0,.3); }
+  a:hover { border-color: rgba(143,179,155,.7); }
+  @media (max-width: 600px) { .tiles { grid-template-columns: repeat(2, 120px); } }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon.png" alt="">
+  <h1>Quicksilver</h1>
+  <div class="tiles">
+    <a href="https://cinnabr.github.io/">Cinnabar</a>
+    <a href="https://www.youtube.com/">YouTube</a>
+    <a href="https://www.wikipedia.org/">Wikipedia</a>
+    <a href="https://github.com/">GitHub</a>
+    <a href="https://www.reddit.com/">Reddit</a>
+    <a href="https://news.ycombinator.com/">Hacker News</a>
+    <a href="https://duckduckgo.com/">DuckDuckGo</a>
+    <a href="https://mercprojects.github.io/">Mercury</a>
+  </div>
+</main>
+</body>
+</html>

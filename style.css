@@ -1,0 +1,158 @@
+/* Quicksilver browser chrome — liquid glass.
+ * Colours (qs_*) come from quicksilver.py for the dark or light theme; qs_accent is the user's accent.
+ * GTK can't blur what's behind a widget, so the glass is built from layered translucent fills,
+ * a bright specular top edge, a hairline rim and a soft drop shadow over a gently tinted backdrop. */
+
+window.qs-window {
+  color: @qs_text;
+  background-color: @qs_bg;
+  background-image: linear-gradient(to bottom, @qs_bg2, @qs_bg 240px);
+}
+window.qs-window * { outline-color: alpha(@qs_accent, 0.7); }
+
+/* ---- toolbar: floats over the tinted backdrop ---- */
+headerbar.toolbar {
+  /* opaque: GTK doesn't paint the window background behind a titlebar, so transparent = the desktop shows through */
+  background-color: @qs_bg2; background-image: linear-gradient(to bottom, mix(@qs_bg2, @qs_accent, 0.06), @qs_bg2);
+  color: @qs_text; border: none; box-shadow: none;
+  min-height: 46px; padding: 4px 10px 2px;
+}
+window.private headerbar.toolbar { background-image: linear-gradient(to bottom, mix(@qs_bg2, #6b5bd6, 0.18), @qs_bg2); }
+
+/* round glass buttons */
+headerbar.toolbar button {
+  min-width: 30px; min-height: 30px; padding: 2px; margin: 0 2px; border-radius: 999px;
+  background-color: transparent; background-image: none; border: 1px solid transparent; box-shadow: none;
+  color: @qs_muted; -gtk-icon-shadow: none;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+headerbar.toolbar button:hover {
+  color: @qs_text;
+  background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot);
+  border-color: @qs_edge;
+  box-shadow: inset 0 1px @qs_spec, 0 1px 2px @qs_shade;
+}
+headerbar.toolbar button:active {
+  background-image: linear-gradient(to bottom, alpha(@qs_accent, 0.28), alpha(@qs_accent, 0.14));
+  box-shadow: inset 0 1px 3px @qs_shade;
+  transition-duration: 60ms;
+}
+headerbar.toolbar button:disabled { color: alpha(@qs_muted, 0.35); }
+headerbar.toolbar windowcontrols button, headerbar.toolbar .titlebutton { min-width: 22px; min-height: 22px; }
+
+/* the address bar: one glass capsule, like Safari's */
+entry.urlbar {
+  min-height: 34px; padding: 0 16px; border-radius: 999px; font-size: 13.5px;
+  color: @qs_text; caret-color: @qs_accent;
+  background-color: transparent;
+  background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot);
+  border: 1px solid @qs_edge;
+  box-shadow: inset 0 1px @qs_spec, 0 1px 3px @qs_shade;
+  transition: border-color 150ms ease-out;
+}
+entry.urlbar:focus {
+  border-color: alpha(@qs_accent, 0.7);
+  box-shadow: inset 0 1px @qs_spec, 0 0 0 3px alpha(@qs_accent, 0.22);
+}
+entry.urlbar image { color: @qs_muted; }
+entry.urlbar selection { background: alpha(@qs_accent, 0.35); color: @qs_text; }
+
+progressbar.loadbar { min-height: 2px; padding: 0; margin: 0 14px; }
+progressbar.loadbar trough { min-height: 2px; background: transparent; border: none; }
+progressbar.loadbar progress {
+  min-height: 2px; border: none; border-radius: 2px;
+  background-image: linear-gradient(to right, alpha(@qs_accent, 0.4), @qs_accent, shade(@qs_accent, 1.3));
+  box-shadow: 0 0 3px alpha(@qs_accent, 0.6);
+}
+
+/* ---- vertical tab sidebar: a floating glass pane ---- */
+.sidebar {
+  margin: 2px 0 10px 10px; border-radius: 18px;
+  background-color: transparent;
+  background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot 60%, alpha(@qs_glass_bot, 0.6));
+  border: 1px solid @qs_edge;
+  box-shadow: inset 0 1px @qs_spec;
+}
+list.tabs { background: transparent; padding: 8px 8px 0; }
+list.tabs row {
+  padding: 0; margin: 1px 0; border-radius: 12px; background: transparent; color: @qs_muted;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out;
+}
+list.tabs row:hover { background-color: @qs_hover; color: @qs_text; }
+list.tabs row:selected {
+  color: @qs_text;
+  background-color: transparent;
+  background-image: linear-gradient(to bottom, alpha(@qs_accent, 0.20), alpha(@qs_accent, 0.08));
+  border-color: alpha(@qs_accent, 0.30);
+  box-shadow: inset 0 1px alpha(@qs_spec, 0.6), 0 1px 2px @qs_shade;
+}
+.tab { padding: 6px 6px 6px 12px; min-height: 28px; font-size: 12.5px; }
+.tab button {
+  min-width: 20px; min-height: 20px; padding: 0; border-radius: 999px; color: @qs_muted;
+  background: none; border: none; box-shadow: none; transition: background-color 150ms, opacity 180ms;
+}
+.tab button:hover { background-color: alpha(@qs_text, 0.12); color: @qs_text; }
+.tab-close { opacity: 0; }
+list.tabs row:hover .tab-close, list.tabs row:selected .tab-close { opacity: 1; }
+list.tabs row.pinned label { font-weight: 600; }
+.group-header { font-size: 11.5px; font-weight: 600; color: @qs_accent; padding: 8px 12px 3px; border: none; background: none; box-shadow: none; }
+.newtab-row {
+  margin: 4px 8px 10px; padding: 7px 12px; border-radius: 12px; color: @qs_muted; font-size: 12.5px;
+  background: none; border: 1px solid transparent; box-shadow: none;
+  transition: background-color 180ms ease-out, border-color 180ms, color 150ms;
+}
+.newtab-row:hover { background-color: @qs_hover; border-color: @qs_edge; color: @qs_text; }
+window.collapsed .newtab-row label { opacity: 0; }
+paned > separator { background: transparent; min-width: 8px; }
+
+/* ---- content overlays ---- */
+label.status {
+  margin: 0 0 8px 8px; padding: 4px 11px; border-radius: 999px; font-size: 12px; color: @qs_text;
+  background-color: @qs_toolbar;
+  background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot);
+  border: 1px solid @qs_edge; box-shadow: inset 0 1px @qs_spec, 0 1px 3px @qs_shade;
+}
+infobar.ask > revealer > box {
+  background-color: @qs_toolbar; background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot);
+  color: @qs_text; border-bottom: 1px solid @qs_edge; padding: 6px 10px;
+}
+infobar.ask button { border-radius: 999px; padding: 4px 14px; transition: background-color 150ms; }
+infobar.ask button:last-child { background: @qs_accent; color: #0b1510; border: none; }
+searchbar > revealer > box { background-color: @qs_toolbar; border-bottom: 1px solid @qs_edge; padding: 6px 10px; }
+searchbar entry { border-radius: 999px; }
+
+popover, menu, .menu {
+  color: @qs_text; border-radius: 14px; border: 1px solid @qs_edge;
+  background-color: @qs_toolbar;
+  background-image: linear-gradient(to bottom, @qs_glass_top, @qs_glass_bot);
+  box-shadow: inset 0 1px @qs_spec, 0 12px 32px @qs_shade;
+}
+menu, .menu { padding: 6px; }
+menuitem { border-radius: 8px; padding: 5px 10px; transition: background-color 120ms; }
+menuitem:hover { background-color: alpha(@qs_accent, 0.22); }
+scrollbar slider { background: alpha(@qs_muted, 0.35); min-width: 6px; min-height: 6px; border-radius: 999px; }
+scrollbar slider:hover { background: alpha(@qs_muted, 0.6); }
+scrollbar { background: transparent; border: none; }
+
+/* window controls (Quicksilver's own) */
+.wincontrols { margin-left: 6px; }
+headerbar.toolbar .wincontrols button { min-width: 24px; min-height: 24px; margin: 0 2px; }
+headerbar.toolbar .wincontrols button.win-close:hover { background-image: none; background-color: alpha(#e06c6c, 0.9); border-color: transparent; color: #fff; }
+
+/* sidebar footer */
+.sidebar-foot { margin: 4px 8px 10px; }
+.sidebar-foot .newtab-row { margin: 0; }
+.sidebar-foot button.collapse-btn {
+  min-width: 30px; min-height: 30px; border-radius: 999px; background: none; border: 1px solid transparent; box-shadow: none;
+  transition: background-color 160ms, border-color 160ms;
+}
+.sidebar-foot button.collapse-btn:hover { background-color: @qs_hover; border-color: @qs_edge; }
+window.collapsed .sidebar-foot { margin: 4px 4px 8px; }
+
+/* extension toolbar buttons */
+.ext-bar button.ext-btn { padding: 4px 6px; min-height: 0; min-width: 0; }
+.ext-badge { font-size: 9px; font-weight: 700; color: #fff; border-radius: 999px; padding: 0 4px; min-width: 8px; margin: 0 -4px -3px 0; }
+popover.ext-popup { padding: 0; border-radius: 14px; }
+/* Breeze paints labels in selected/backdrop list rows with its blue highlight; tab titles follow the row instead. */
+list.tabs row label, list.tabs row:selected label, list.tabs row:backdrop label, list.tabs row:selected:backdrop label { color: inherit; }
