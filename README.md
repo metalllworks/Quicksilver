@@ -1,6 +1,6 @@
 # Quicksilver
 
-A fast, private web browser for Windows, macOS and Linux. Part of the [Mercury Project](https://mercprojects.github.io).
+A fast, private web browser for Windows, macOS and Linux. Part of the [Mercury Project](https://mercprojects.github.io). In development since 2022.
 
 - Vertical tabs, private windows and find in page
 - Built-in blocking of ad and tracking hosts
@@ -16,15 +16,14 @@ Two editions share the look and the blocklist:
 
 ## Windows and macOS
 
-Build with a current Node.js:
+Build with a current Node.js on Linux (needs `zip` and `xorriso`):
 
 ```bash
 cd desktop
-npm install
-npx electron-builder --win --mac
+./build.sh
 ```
 
-This gives `Quicksilver Setup <version>.exe` and `Quicksilver.app` in `desktop/dist/`.
+This gives the Windows installer (`Quicksilver-Setup.exe`, made with NSIS), a portable Windows zip, macOS disk images for Apple silicon and Intel, and a Linux tarball in `desktop/dist/`. Downloads are on the [releases page](https://github.com/MercProjects/Quicksilver/releases/latest).
 
 ## Linux
 
