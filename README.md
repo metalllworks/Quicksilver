@@ -23,7 +23,7 @@ cd desktop
 ./build.sh
 ```
 
-This gives the Windows installer (`Quicksilver-Setup.exe`, made with NSIS), a portable Windows zip, macOS disk images for Apple silicon and Intel, and a Linux tarball in `desktop/dist/`. Downloads are on the [releases page](https://github.com/MercProjects/Quicksilver/releases/latest).
+This gives the Windows installer (made with NSIS), a portable Windows zip, macOS disk images for Apple silicon and Intel, and a Linux tarball in `desktop/dist/`. Downloads are on the [releases page](https://github.com/MercProjects/Quicksilver/releases/latest).
 
 ## Linux
 
