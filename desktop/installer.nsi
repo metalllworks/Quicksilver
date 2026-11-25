@@ -2,7 +2,7 @@
 Unicode true
 !define APP "Quicksilver"
 !ifndef VERSION
-  !define VERSION "2.1.0"
+  !define VERSION "2.2.0"
 !endif
 !ifndef SRC
   !define SRC "dist\win-unpacked"
@@ -11,6 +11,7 @@ Unicode true
 Name "${APP}"
 OutFile "dist\Quicksilver Setup ${VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
+InstallDirRegKey HKCU "${UNKEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Icon "dist\.icon-ico\icon.ico"

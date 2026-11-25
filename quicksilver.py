@@ -6,7 +6,7 @@ address bar, navigation, history, bookmarks, downloads, permissions, password
 storage (system keyring), sessions and settings. WebKit renders and runs the
 web pages, each in its own sandboxed web process.
 """
-import base64, html, json, os, re, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request, weakref
+import base64, html, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, weakref
 from html.parser import HTMLParser
 # DONT FUCKING DELETE THIS
 # DONT FUCKING DELETE THIS
@@ -31,7 +31,7 @@ _GLib.set_prgname(DESKTOP_ID)
 _GLib.set_application_name("Quicksilver")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, JavaScriptCore, Pango, Secret, WebKit2
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 CHANNEL = "Public Beta"
 APP_ID = os.environ.get("FLATPAK_ID") or "app.quicksilver.Browser"   # a flatpak may only own names under its own ID ("Failed to register: ServiceUnknown")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -1371,7 +1371,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
                  ("Print…", "Ctrl+P", self.print_page), ("Save Page As…", "Ctrl+S", self.save_page), ("View Page Source", "Ctrl+U", self.view_source),
                  ("Take Screenshot of Page", "Ctrl+Shift+S", self.screenshot), ("Developer Tools", "F12", self.devtools), None,
                  ("Settings", "Ctrl+,", lambda: self.open_tab("quicksilver://app/settings/settings.html")),
-                 ("About Quicksilver", "", lambda: self.open_tab("quicksilver://app/settings/settings.html#about")), ("Quit", "Ctrl+Q", self.app.quit_all)]
+                 ("Check for Updates", "", lambda: self.app.check_updates(True)), ("About Quicksilver", "", lambda: self.open_tab("quicksilver://app/settings/settings.html#about")), ("Quit", "Ctrl+Q", self.app.quit_all)]
         for it in items:
             if it is None:
                 m.append(Gtk.SeparatorMenuItem())
@@ -2088,6 +2088,7 @@ class Quicksilver(Gtk.Application):
         self.web_settings = WebKit2.Settings()
         self.apply_prefs()
         GLib.timeout_add_seconds(300, self.memory_saver)
+        GLib.timeout_add_seconds(20, self.check_updates)
         GLib.idle_add(lambda: (self.safe(self.ext.start_all), False)[1])
         self.sync = None
         store = WebKit2.UserContentFilterStore.new(os.path.join(CACHE, "filters"))
@@ -2436,6 +2437,70 @@ class Quicksilver(Gtk.Application):
             w.present()
             made = w
         return made
+
+    # ---- updates (updater.py): checked once a day, and from the menu
+    def check_updates(self, manual=False):
+        import updater
+        if not manual and time.time() - (self.store.kv_get("update_checked") or 0) < 86400:
+            return False
+        self.store.kv_set("update_checked", time.time())
+
+        def work():
+            try:
+                v, assets = updater.latest(); err = None
+            except Exception as e:
+                v, assets, err = None, {}, e
+            GLib.idle_add(lambda: self._update_found(v, assets, err, manual) and False)
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def _update_found(self, v, assets, err, manual):
+        import updater
+        w = self.get_active_window()
+        if not isinstance(w, BrowserWindow) or not w.current:
+            return
+        if err:
+            if manual:
+                w.ask(w.current, f"Couldn't check for updates ({err}).", [])
+            return
+        if updater.vtuple(v) <= updater.vtuple(VERSION):
+            if manual:
+                w.ask(w.current, f"Quicksilver {VERSION} is the newest version.", [])
+            return
+        kind = updater.install_kind()
+        if kind == "mercury":
+            w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}). It comes with Mercury's updates.", [("Open Updates", lambda _: subprocess.Popen(["trident-settings", "--page", "updates"], start_new_session=True))])
+        elif updater.pick(v, assets, kind):
+            w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}).", [("Update now", lambda _: self._install_update(w, v, assets, kind)), ("Later", lambda _: None)])
+        else:
+            w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}).", [("Download", lambda _: w.open_tab(updater.PAGE))])
+
+    def _install_update(self, w, v, assets, kind):
+        import updater
+
+        def work():
+            try:
+                r = updater.install(v, assets, kind); ok, why = r.returncode == 0, (r.stderr or r.stdout).strip()[-300:]
+            except Exception as e:
+                ok, why = False, str(e)
+            GLib.idle_add(lambda: done(ok, why) and False)
+
+        def done(ok, why):
+            if not w.current:
+                return
+            if ok:
+                w.ask(w.current, f"Quicksilver {v} is installed. Restart to use it.", [("Restart now", lambda _: self.restart())])
+            elif "dismissed" in why.lower() or "not authorized" in why.lower():
+                w.ask(w.current, "The update wasn't installed: the password prompt was closed.", [])
+            else:
+                w.ask(w.current, f"The update wasn't installed. {why}", [])
+        w.ask(w.current, f"Downloading Quicksilver {v}…", [])
+        threading.Thread(target=work, daemon=True).start()
+
+    def restart(self):
+        exe = shutil.which("quicksilver") or os.path.join(HERE, "quicksilver.py")
+        subprocess.Popen(["sh", "-c", 'sleep 2; exec "$0"', exe], start_new_session=True)
+        self.quit_all()
 
     def quit_all(self):
         self.save_session()

@@ -61,7 +61,7 @@ fi
 say "Installing Quicksilver to $PREFIX/app"
 rm -rf "$PREFIX/app.new"
 mkdir -p "$PREFIX/app.new"
-cp -r "$SRC/quicksilver.py" "$SRC/extensions.py" "$SRC/ext" "$SRC/style.css" "$SRC/ui" "$SRC/branding" "$PREFIX/app.new/"
+cp -r "$SRC/quicksilver.py" "$SRC/extensions.py" "$SRC/updater.py" "$SRC/ext" "$SRC/style.css" "$SRC/ui" "$SRC/branding" "$PREFIX/app.new/"
 rm -rf "$PREFIX/app"; mv "$PREFIX/app.new" "$PREFIX/app"
 
 mkdir -p "$BIN"

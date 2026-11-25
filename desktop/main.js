@@ -1,6 +1,6 @@
 "use strict";
-const { app, BaseWindow, WebContentsView, ipcMain, session, Menu, shell, dialog } = require("electron");
-const path = require("path"), fs = require("fs");
+const { app, BaseWindow, WebContentsView, ipcMain, session, Menu, shell, dialog, net } = require("electron");
+const path = require("path"), fs = require("fs"), crypto = require("crypto"), { spawn } = require("child_process");
 
 // DONT FUCKING DELETE THIS
 // DONT FUCKING DELETE THIS
@@ -147,8 +147,47 @@ ipcMain.on("cmd", (e, op, a) => {
     case "mode": prefs.mode = a === "light" ? "light" : "dark"; savePrefs(); wins.forEach(w => w.sync()); break;
     case "find": cur && (a ? cur.findInPage(a) : cur.stopFindInPage("clearSelection")); break;
     case "key": keys(win, a); break;
+    case "update": checkUpdates(true); break;
   }
 });
+
+// Updates from GitHub releases: checked once a day and from the menu. A download is used only if its SHA-256 matches the digest GitHub lists.
+const RELEASE_API = "https://api.github.com/repos/MercProjects/Quicksilver/releases/latest", RELEASE_PAGE = "https://github.com/MercProjects/Quicksilver/releases/latest";
+const newer = (a, b) => {
+  const x = a.split(/\D+/).filter(Boolean).map(Number), y = b.split(/\D+/).filter(Boolean).map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+async function checkUpdates(manual) {
+  if (!manual && Date.now() - (prefs.updateChecked || 0) < 86400000) return;
+  prefs.updateChecked = Date.now(); savePrefs();
+  const busy = on => wins.forEach(w => w.w.setProgressBar(on ? 2 : -1));
+  try {
+    const r = await net.fetch(RELEASE_API, { headers: { Accept: "application/vnd.github+json" } });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    const d = await r.json(), v = String(d.tag_name).replace(/^v/, ""), have = app.getVersion();
+    if (!newer(v, have)) { if (manual) await dialog.showMessageBox({ type: "info", message: `Quicksilver ${have} is the newest version.` }); return; }
+    const installed = process.platform === "win32" && fs.existsSync(path.join(path.dirname(process.execPath), "Uninstall Quicksilver.exe"));
+    const name = installed ? "Quicksilver-Setup.exe" : process.platform === "darwin" ? (process.arch === "arm64" ? "Quicksilver-macOS-AppleSilicon.dmg" : "Quicksilver-macOS-Intel.dmg") : "";
+    const asset = (d.assets || []).find(a => a.name === name);
+    const how = !asset ? "Get it from the download page." : installed ? "It downloads, installs and reopens by itself." : "When it has downloaded, the disk image opens: drag Quicksilver into Applications.";
+    const { response } = await dialog.showMessageBox({ type: "info", message: `Quicksilver ${v} is out`, detail: `You have ${have}. ${how}`, buttons: [asset ? "Update now" : "Open download page", "Later"], defaultId: 0, cancelId: 1 });
+    if (response) return;
+    if (!asset) return void shell.openExternal(RELEASE_PAGE);
+    const sha = String(asset.digest || "").replace(/^sha256:/, "");
+    if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("GitHub didn't list a checksum for the download, so it wasn't used.");
+    busy(true);
+    const res = await net.fetch(asset.browser_download_url);
+    if (!res.ok) throw new Error(`The download failed (${res.status}).`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length !== asset.size || crypto.createHash("sha256").update(buf).digest("hex") !== sha) throw new Error("The download doesn't match the release's checksum, so it wasn't used.");
+    const file = path.join(app.getPath("temp"), asset.name); fs.writeFileSync(file, buf);
+    if (installed) { spawn(file, ["/S"], { detached: true, stdio: "ignore" }).unref(); app.quit(); }
+    else await shell.openPath(file);
+  } catch (e) {
+    if (manual) dialog.showMessageBox({ type: "warning", message: "Quicksilver couldn't update", detail: String(e?.message || e) });
+  } finally { busy(false); }
+}
 
 app.on("web-contents-created", (_e, wc) => wc.on("will-attach-webview", ev => ev.preventDefault()));
 app.whenReady().then(() => {
@@ -157,5 +196,6 @@ app.whenReady().then(() => {
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter(a => !a.startsWith("-"));
   const w = new Win(); if (args.length) args.forEach(a => w.newTab(toUrl(a) || NEWTAB)); else w.newTab();
   app.on("activate", () => { if (!wins.size) new Win().newTab(); });
+  if (app.isPackaged) setTimeout(() => checkUpdates(false), 20000);
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
