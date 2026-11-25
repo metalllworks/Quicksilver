@@ -4,6 +4,7 @@ A fast, private web browser for Windows, macOS and Linux. Part of the [Mercury P
 
 - Vertical tabs, private windows and find in page
 - Built-in blocking of ad and tracking hosts
+- Chrome extensions from the Chrome Web Store or a folder, on every system (the puzzle-piece button)
 - Your choice of search engine: Google, Bing, DuckDuckGo, Brave Search or Ecosia
 - Dark and light appearance
 

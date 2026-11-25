@@ -37,7 +37,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #pop button, #pop label { text-align: left; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; display: flex; justify-content: space-between; align-items: center; }
 #pop button:hover { background: var(--hover); }
 #pop select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--edge); border-radius: 6px; padding: 2px 4px; }
-#side { position: fixed; top: 52px; left: 0; bottom: 0; width: 232px; padding: 6px 8px; overflow-y: auto; }
+#side { position: fixed; top: 52px; left: 0; bottom: 0; width: 232px; padding: 6px 8px; overflow-y: auto; background: linear-gradient(to bottom, var(--bg2), var(--bg) 240px) fixed; }
+html.overlay, html.overlay body { background: transparent; }
 #newtab { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 4px; border: 1px dashed var(--edge); border-radius: 10px;
   background: none; color: var(--muted); font: inherit; }
 #newtab:hover { color: var(--text); background: var(--hover); }
@@ -53,3 +54,31 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #tabs .x { width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: inherit; opacity: 0; font-size: 15px; }
 #tabs li:hover .x, #tabs li.cur .x { opacity: .7; }
 #tabs .x:hover { opacity: 1; background: var(--hover); }
+
+#exts { display: flex; gap: 2px; }
+#exts button { position: relative; }
+#exts img { width: 18px; height: 18px; }
+#exts .badge { position: absolute; right: -2px; bottom: -2px; min-width: 14px; padding: 0 3px; border-radius: 7px; font-size: 9.5px; font-weight: 700; line-height: 14px; color: #fff; text-align: center; }
+#extpop { position: fixed; top: 48px; right: 50px; width: 290px; padding: 6px; border-radius: 14px; background: var(--bg2); border: 1px solid var(--edge);
+  box-shadow: 0 12px 40px var(--shade); display: flex; flex-direction: column; gap: 2px; z-index: 10; }
+#extpop[hidden] { display: none; }
+#extpop h3 { margin: 4px 10px 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+#extpop .row { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 8px; }
+#extpop .row:hover { background: var(--hover); }
+#extpop .row img, #extpop .row .ph { width: 16px; height: 16px; flex: none; }
+#extpop .row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#extpop .row button { width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; }
+#extpop .row button:hover { background: var(--hover); color: var(--text); }
+#extpop .sw { appearance: none; width: 30px; height: 18px; border-radius: 9px; background: var(--edge); position: relative; margin: 0; flex: none; transition: background .12s; }
+#extpop .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text); transition: left .12s; }
+#extpop .sw:checked { background: var(--accent); }
+#extpop .sw:checked::after { left: 14px; }
+#extpop .none { padding: 6px 10px; color: var(--muted); }
+#extpop hr { width: 100%; border: 0; border-top: 1px solid var(--edge); margin: 4px 0; }
+#extpop .act { text-align: left; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; }
+#extpop .act:hover { background: var(--hover); }
+#bar #pop button, #bar #extpop .act { width: auto; height: auto; border-radius: 8px; box-shadow: none; border: 0; cursor: default; }
+#bar #pop button { display: flex; color: var(--text); }
+#bar #extpop .act { display: block; color: var(--text); }
+#bar #pop button:hover, #bar #extpop .act:hover { background: var(--hover); box-shadow: none; }
+#bar #extpop .row button { width: 24px; height: 24px; border-radius: 6px; box-shadow: none; border: 0; }

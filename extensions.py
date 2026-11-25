@@ -416,6 +416,11 @@ class ExtensionManager:
         if url.startswith("file://") or os.path.exists(url):
             path = urllib.parse.unquote(urllib.parse.urlsplit(url).path) if url.startswith("file://") else url
             if os.path.isdir(path):
+                if not os.path.isfile(os.path.join(path, "manifest.json")):   # a download of a project often keeps the extension one folder down
+                    inner = [d for d in sorted(os.listdir(path)) if os.path.isfile(os.path.join(path, d, "manifest.json"))]
+                    if len(inner) != 1:
+                        raise ValueError("That folder has no manifest.json. Pick the folder the extension's manifest.json is in.")
+                    path = os.path.join(path, inner[0])
                 return path, None, url, "folder"
             return crx_to_zip(open(path, "rb").read()), None, url, "file"
         if url.startswith("https://"):
@@ -1286,10 +1291,20 @@ class ExtensionManager:
             self._fill(win, box)
 
     def _fill(self, win, box):
+        if not hasattr(self, "_manage"):
+            self._manage = {}
+        keep = self._manage.get(box)   # rebuilt only when closed, so a page update can't shut the open panel
         for c in box.get_children():
-            box.remove(c)
+            if c is not keep:
+                box.remove(c)
         if win.private:
             return
+        if keep is None:
+            keep = self._manage[box] = self._manage_button(win)
+            box.pack_start(keep, False, False, 0)
+            box.connect("destroy", lambda *_: self._manage.pop(box, None))
+        elif not keep.get_active():
+            keep.refill()
         cur = getattr(win, "current", None)
         tid = id(cur) if cur else None
         for e in self.enabled():
@@ -1329,7 +1344,68 @@ class ExtensionManager:
             b.set_tooltip_text(e.title or e.action().get("default_title") or e.name)
             b.connect("clicked", lambda btn, e=e: self.action_clicked(win, btn, e))
             box.pack_start(b, False, False, 0)
+        box.reorder_child(keep, -1)
         box.show_all()
+
+    def _manage_button(self, win):
+        """The puzzle-piece button: every extension with an on/off switch, and ways to add more."""
+        b = Gtk.MenuButton()
+        b.set_relief(Gtk.ReliefStyle.NONE); b.set_focus_on_click(False); b.get_style_context().add_class("ext-btn")
+        b.set_image(Gtk.Image.new_from_icon_name("application-x-addon-symbolic", Gtk.IconSize.MENU))
+        b.set_tooltip_text("Extensions (Ctrl+Shift+E)")
+        pop = Gtk.Popover(); b.set_popover(pop)
+
+        def fill(*_):
+            for c in pop.get_children():
+                pop.remove(c)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=8); col.set_size_request(280, -1)
+            head = Gtk.Label(label="Extensions", xalign=0); head.get_style_context().add_class("dim-label"); col.pack_start(head, False, False, 4)
+            exts = sorted(self.exts.values(), key=lambda e: e.name.lower())
+            if not exts:
+                col.pack_start(Gtk.Label(label="None yet.", xalign=0), False, False, 2)
+            for e in exts:
+                row = Gtk.Box(spacing=8)
+                img = Gtk.Image()
+                f = e.icon_file(32)
+                try: img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(f, 16, 16)) if f else img.set_from_icon_name("application-x-addon-symbolic", Gtk.IconSize.MENU)
+                except Exception: img.set_from_icon_name("application-x-addon-symbolic", Gtk.IconSize.MENU)
+                name = Gtk.Label(label=e.name, xalign=0); name.set_ellipsize(3); name.set_hexpand(True)
+                sw = Gtk.Switch(active=e.meta.get("enabled", True), valign=Gtk.Align.CENTER)
+                sw.connect("notify::active", lambda s, _p, eid=e.id: self.set_enabled(eid, s.get_active()))
+                row.pack_start(img, False, False, 0); row.pack_start(name, True, True, 0); row.pack_start(sw, False, False, 0)
+                col.pack_start(row, False, False, 2)
+            col.pack_start(Gtk.Separator(), False, False, 4)
+
+            def item(label, fn):
+                m = Gtk.ModelButton(text=label)
+                m.connect("clicked", lambda *_: (pop.popdown(), fn()))
+                col.pack_start(m, False, False, 0)
+            item("Load unpacked extension…", lambda: self._pick(win, True))
+            item("Add from file (.crx, .xpi, .zip)…", lambda: self._pick(win, False))
+            item("Get extensions from the Chrome Web Store", lambda: win.open_tab("https://chromewebstore.google.com/"))
+            item("Manage extensions", lambda: win.open_tab("quicksilver://app/extensions/extensions.html"))
+            col.show_all(); pop.add(col)
+        fill()
+        pop.connect("closed", fill)
+        b.refill = fill
+        return b
+
+    def _pick(self, win, folder):
+        if folder:
+            d = Gtk.FileChooserNative.new("Load unpacked extension", win, Gtk.FileChooserAction.SELECT_FOLDER, "Load", "Cancel")
+        else:
+            d = Gtk.FileChooserNative.new("Add extension from file", win, Gtk.FileChooserAction.OPEN, "Add", "Cancel")
+            f = Gtk.FileFilter(); f.set_name("Extensions (.crx, .xpi, .zip)")
+            for pat in ("*.crx", "*.xpi", "*.zip"):
+                f.add_pattern(pat)
+            d.add_filter(f)
+        if d.run() == Gtk.ResponseType.ACCEPT:
+            self.install_from_url(d.get_filename(), parent=win, done=lambda e, err: err and self._error(win, err))
+
+    @staticmethod
+    def _error(win, err):
+        m = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text="The extension couldn't be added")
+        m.format_secondary_text(str(err)); m.run(); m.destroy()
 
     def action_clicked(self, win, btn, e):
         if e.popup and e.file(e.popup):

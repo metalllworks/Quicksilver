@@ -1,6 +1,7 @@
 "use strict";
 const { app, BaseWindow, WebContentsView, ipcMain, session, Menu, shell, dialog, net } = require("electron");
 const path = require("path"), fs = require("fs"), crypto = require("crypto"), { spawn } = require("child_process");
+const ext = require("./extensions");
 
 // DONT FUCKING DELETE THIS
 // DONT FUCKING DELETE THIS
@@ -58,11 +59,13 @@ class Win {
     this.w = new BaseWindow({ width: 1280, height: 820, minWidth: 640, minHeight: 420, title: "Quicksilver", backgroundColor: prefs.mode === "light" ? "#e9eeeb" : "#0a0e0c",
       icon: path.join(__dirname, "icon.png"), titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default", autoHideMenuBar: true });
     this.chrome = new WebContentsView({ webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true } });
+    this.chrome.setBackgroundColor("#00000000");
     this.w.contentView.addChildView(this.chrome);
+    this.w.on("focus", () => { if (!this.private) lastWin = this; });
     this.chrome.webContents.loadFile(path.join(__dirname, "chrome.html"), { query: { private: isPrivate ? "1" : "", mac: process.platform === "darwin" ? "1" : "" } });
     this.chrome.webContents.on("did-finish-load", () => this.sync());
     this.w.on("resize", () => this.layout());
-    this.w.on("closed", () => { wins.delete(this); for (const t of this.tabs) t.webContents.close(); });
+    this.w.on("closed", () => { wins.delete(this); if (lastWin === this) lastWin = null; for (const t of this.tabs) t.webContents.close(); });
     this.layout();
     wins.add(this);
   }
@@ -77,25 +80,39 @@ class Win {
     const wc = v.webContents;
     wc.setWindowOpenHandler(({ url: u }) => { this.newTab(u); return { action: "deny" }; });
     for (const ev of ["did-start-loading", "did-stop-loading", "page-title-updated", "did-navigate", "did-navigate-in-page", "page-favicon-updated"])
-      wc.on(ev, (_e, a) => { if (ev === "page-favicon-updated") v.favicon = a?.[0]; this.sync(); });
+      wc.on(ev, (_e, a) => {
+        if (ev === "page-favicon-updated") v.favicon = a?.[0];
+        this.sync();
+        ext.tabEvent("updated", this, v, ev === "did-start-loading" ? { status: "loading" } : ev === "did-stop-loading" ? { status: "complete" } : ev === "page-title-updated" ? { title: a } : ev === "page-favicon-updated" ? { favIconUrl: v.favicon } : { url: wc.getURL() });
+      });
     wc.on("before-input-event", (e, input) => { if (keys(this, input)) e.preventDefault(); });
-    this.tabs.push(v); wc.loadURL(url);
+    this.tabs.push(v); wc.loadURL(url); ext.tabEvent("created", this, v);
     if (focus || !this.cur) this.select(v);
     this.sync(); return v;
   }
   select(v) {
+    ext.closePopup(this);
     if (this.cur) this.w.contentView.removeChildView(this.cur);
     this.cur = v; this.w.contentView.addChildView(v); this.layout();
+    if (this.menus) this.w.contentView.addChildView(this.chrome);
+    ext.tabEvent("activated", this, v);
     if (v.webContents.getURL() === NEWTAB || !v.webContents.getURL()) this.chrome.webContents.focus(), this.chrome.webContents.send("focus-url");
     else v.webContents.focus();
     this.sync();
   }
   close(v) {
     const i = this.tabs.indexOf(v); if (i < 0) return;
-    this.tabs.splice(i, 1);
+    this.tabs.splice(i, 1); ext.tabEvent("removed", this, v);
     if (this.cur === v) { this.w.contentView.removeChildView(v); this.cur = null; if (this.tabs.length) this.select(this.tabs[Math.min(i, this.tabs.length - 1)]); }
     v.webContents.close();
     if (!this.tabs.length) this.w.close(); else this.sync();
+  }
+  /* While a menu or an extension popup is open, the toolbar layer sits above the page (see-through outside its controls) so it can draw over it and catch clicks outside. */
+  overlay(on) {
+    this.menus = Math.max(0, (this.menus || 0) + (on ? 1 : -1));
+    if (this.menus) this.w.contentView.addChildView(this.chrome);
+    else if (this.cur) this.w.contentView.addChildView(this.cur);
+    if (!this.chrome.webContents.isDestroyed()) this.chrome.webContents.send("overlay", !!this.menus);
   }
   sync() {
     if (this.chrome.webContents.isDestroyed()) return;
@@ -104,12 +121,13 @@ class Win {
       tabs: this.tabs.map((t, i) => { const wc = t.webContents, u = wc.getURL();
         return { i, title: u === NEWTAB ? "New Tab" : wc.getTitle() || u, url: u === NEWTAB ? "" : u, icon: t.favicon || "", loading: wc.isLoading(), current: t === this.cur }; }),
       back: !!cur?.navigationHistory.canGoBack(), fwd: !!cur?.navigationHistory.canGoForward(), loading: !!cur?.isLoading(),
-      url: cur && cur.getURL() !== NEWTAB ? cur.getURL() : "", engine: prefs.engine, engines: Object.keys(ENGINES), mode: prefs.mode, accent: prefs.accent,
+      url: cur && cur.getURL() !== NEWTAB ? cur.getURL() : "", exts: this.private ? [] : ext.list(this), store: !this.private && ext.isStorePage(cur?.getURL()), engine: prefs.engine, engines: Object.keys(ENGINES), mode: prefs.mode, accent: prefs.accent,
     });
     const t = cur?.getTitle(); this.w.setTitle(t && cur.getURL() !== NEWTAB ? `${t} — Quicksilver` : "Quicksilver");
   }
 }
 const wins = new Set();
+let lastWin = null;
 const winOf = wc => [...wins].find(w => w.chrome.webContents === wc);
 
 function keys(win, input) {
@@ -128,6 +146,7 @@ function keys(win, input) {
   if (mod && k === "-") return cur && cur.setZoomLevel(cur.getZoomLevel() - 0.5), true;
   if (mod && k === "0") return cur?.setZoomLevel(0), true;
   if (mod && k === "f") return win.chrome.webContents.focus(), win.chrome.webContents.send("find"), true;
+  if (mod && input.shift && k === "e") return win.private || (win.chrome.webContents.focus(), win.chrome.webContents.send("ext-panel")), true;
   return false;
 }
 
@@ -148,6 +167,14 @@ ipcMain.on("cmd", (e, op, a) => {
     case "find": cur && (a ? cur.findInPage(a) : cur.stopFindInPage("clearSelection")); break;
     case "key": keys(win, a); break;
     case "update": checkUpdates(true); break;
+    case "menu": win.overlay(!!a); break;
+    case "dismiss": ext.closePopup(win); break;
+    case "ext-click": ext.click(win, a.id, a.rect); break;
+    case "ext-folder": ext.addFolder(win); break;
+    case "ext-store": cur && ext.addFromStore(win, cur.getURL()); break;
+    case "ext-toggle": ext.setEnabled(a.id, a.on); break;
+    case "ext-remove": ext.remove(a); break;
+    case "ext-get": win.newTab("https://chromewebstore.google.com/"); break;
   }
 });
 
@@ -190,9 +217,10 @@ async function checkUpdates(manual) {
 }
 
 app.on("web-contents-created", (_e, wc) => wc.on("will-attach-webview", ev => ev.preventDefault()));
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   Menu.setApplicationMenu(process.platform === "darwin" ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null);
   guard(session.defaultSession);
+  await ext.init({ ses: session.defaultSession, wins, prefs, savePrefs, refresh: () => wins.forEach(w => w.sync()), newWindowTab: u => new Win().newTab(u), lastWin: () => lastWin });
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter(a => !a.startsWith("-"));
   const w = new Win(); if (args.length) args.forEach(a => w.newTab(toUrl(a) || NEWTAB)); else w.newTab();
   app.on("activate", () => { if (!wins.size) new Win().newTab(); });

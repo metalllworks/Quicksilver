@@ -31,7 +31,7 @@ _GLib.set_prgname(DESKTOP_ID)
 _GLib.set_application_name("Quicksilver")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, JavaScriptCore, Pango, Secret, WebKit2
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 CHANNEL = "Public Beta"
 APP_ID = os.environ.get("FLATPAK_ID") or "app.quicksilver.Browser"   # a flatpak may only own names under its own ID ("Failed to register: ServiceUnknown")
 HERE = os.path.dirname(os.path.realpath(__file__))
