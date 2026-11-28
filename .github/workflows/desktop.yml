@@ -110,7 +110,7 @@ jobs:
           sudo apt-get install -y -qq python3-gi python3-gi-cairo gir1.2-webkit2-4.1 gir1.2-secret-1 xvfb dbus-x11 >/dev/null
           mkdir -p tor && cp -r bundles/linux-x86_64/tor/* tor/ && cp -r bundles/linux-x86_64/data tor/data
           chmod +x tor/tor
-          ldd tor/tor | grep -i "not found" && exit 1 || true
+          LD_LIBRARY_PATH=tor ldd tor/tor | grep -i "not found" && exit 1 || true
           mkdir -p selftest-linux
           QS_OUT="$PWD/selftest-linux" XDG_DATA_HOME="$RUNNER_TEMP/xdg" timeout 600 dbus-run-session xvfb-run -a -s "-screen 0 1600x1000x24" python3 quicksilver.py --test desktop/test/linux_tor.py || echo "exit $?"
           cat selftest-linux/results.json || true

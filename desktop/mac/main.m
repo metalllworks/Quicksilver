@@ -1328,7 +1328,7 @@ static void selftestStart(void)
                 results[@"torReady"] = @(ready);
                 results[@"torStatus"] = QSTor.shared.status ?: @"";
                 if (!ready) return shot(tw, @"5-tor", next);
-                after(1, ^{ waitFor(^{ return idle(t) && [t.url containsString:@"torproject"]; }, 60, ^(BOOL ok) {
+                after(1, ^{ waitFor(^BOOL{ return idle(t) && [t.url containsString:@"torproject"]; }, 60, ^(BOOL ok) {
                     evalJS(t.view, @"JSON.parse(document.body.innerText)", ^(id v) {
                         results[@"torCheck"] = v;
                         stLoad(t, @"https://check.torproject.org/");

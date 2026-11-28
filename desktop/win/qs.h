@@ -31,6 +31,9 @@
 #include <WebKit/WKOpenPanelParametersRef.h>
 #include <WebKit/WKPageFullScreenClient.h>
 #include <WebKit/WKInspector.h>
+#include <WebKit/WKPagePrivate.h>
+#include <commdlg.h>
+#include <shlobj.h>
 #include <functional>
 #include <map>
 #include <memory>

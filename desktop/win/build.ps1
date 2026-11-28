@@ -36,7 +36,7 @@ foreach ($dll in "WebKit2", "JavaScriptCore") {
     if (-not $names) { throw "No exports found in $dll.dll" }
     $def = @("LIBRARY $dll", "EXPORTS") + $names
     Set-Content (Join-Path $work "$dll.def") $def -Encoding ascii
-    lib /nologo /machine:x64 /def:(Join-Path $work "$dll.def") /out:(Join-Path $work "$dll.lib")
+    lib /nologo /machine:x64 "/def:$work\$dll.def" "/out:$work\$dll.lib"
     if ($LASTEXITCODE) { throw "lib failed for $dll" }
 }
 
@@ -91,7 +91,7 @@ END
 rc /nologo /fo (Join-Path $work "app.res") (Join-Path $work "app.rc")
 if ($LASTEXITCODE) { throw "rc failed" }
 
-$common = @("/nologo", "/std:c++17", "/EHsc", "/O2", "/MD", "/utf-8", "/W3", "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN",
+$common = @("/nologo", "/std:c++20", "/EHsc", "/O2", "/MD", "/utf-8", "/W3", "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN",
     "/DQS_VERSION=`"$Version`"", "/I", (Join-Path $win "include"), "/I", $work, "/I", $win, "/Fo$work\\")
 $libs = @("$work\WebKit2.lib", "$work\JavaScriptCore.lib", "user32.lib", "gdi32.lib", "shell32.lib", "ole32.lib", "comdlg32.lib", "winhttp.lib", "bcrypt.lib",
     "windowscodecs.lib", "ws2_32.lib", "shlwapi.lib", "dwmapi.lib", "shcore.lib", "advapi32.lib", "uuid.lib")

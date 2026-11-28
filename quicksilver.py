@@ -520,7 +520,10 @@ class TorProcess:
         if os.path.exists(geo):
             args += ["--GeoIPFile", geo, "--GeoIPv6File", geo + "6"]
         try:
-            self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, bufsize=1)
+            env = dict(os.environ)
+            if os.path.dirname(exe) == os.path.join(HERE, "tor"):
+                env["LD_LIBRARY_PATH"] = os.path.dirname(exe) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+            self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, bufsize=1, env=env)
         except OSError as e:
             self.set(f"Tor couldn't be started: {e}")
             return
