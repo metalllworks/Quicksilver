@@ -484,6 +484,78 @@ background:#8fb39b;color:#0b1510;text-decoration:none;font-weight:600}} a.s{{bac
 
 
 # ───────────────────────────── one browser tab ─────────────────────────────
+class TorProcess:
+    """tor for Tor windows: the copy shipped next to Quicksilver (tor/tor), else the system's tor. Only Tor windows use its SOCKS port."""
+
+    def __init__(self, app):
+        self.app, self.proc, self.port, self.ready, self.status = app, None, 0, False, ""
+
+    def binary(self):
+        bundled = os.path.join(HERE, "tor", "tor")
+        return bundled if os.access(bundled, os.X_OK) else shutil.which("tor")
+
+    def set(self, text):
+        self.status = text
+        for w in self.app.get_windows():
+            if getattr(w, "tor", False):
+                w.show_tor_status()
+
+    def start(self):
+        if self.proc and self.proc.poll() is None:
+            return
+        if not self.port:
+            import socket
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = s.getsockname()[1]
+        exe = self.binary()
+        if not exe:
+            self.set("Tor isn't installed. Install the tor package to use Tor windows.")
+            return
+        data = os.path.join(DATA, "tor")
+        os.makedirs(data, mode=0o700, exist_ok=True)
+        args = [exe, "--SocksPort", str(self.port), "--DataDirectory", data, "--ClientOnly", "1", "--AvoidDiskWrites", "1",
+                "--Log", "notice stdout", "--__OwningControllerProcess", str(os.getpid())]
+        geo = os.path.join(HERE, "tor", "data", "geoip")
+        if os.path.exists(geo):
+            args += ["--GeoIPFile", geo, "--GeoIPv6File", geo + "6"]
+        try:
+            self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, bufsize=1)
+        except OSError as e:
+            self.set(f"Tor couldn't be started: {e}")
+            return
+        self.set("Connecting to Tor…")
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            m = re.search(r"Bootstrapped (\d+)%", line)
+            if not m:
+                continue
+            pct = int(m.group(1))
+            GLib.idle_add(self._ready if pct >= 100 else (lambda p=pct: (self.set(f"Connecting to Tor… {p}%"), False)[1]))
+        GLib.idle_add(self._stopped)
+
+    def _ready(self):
+        if not self.ready:
+            self.ready = True
+            self.set("")
+            for t in self.app.all_tabs():
+                if t.win.tor and getattr(t, "tor_pending", None):
+                    url, t.tor_pending = t.tor_pending, None
+                    t.load(url)
+        return False
+
+    def _stopped(self):
+        self.set("Tor stopped. Open a new Tor window to reconnect." if self.ready else "Tor stopped before it connected.")
+        self.ready = False
+        return False
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
 class Tab:
     def __init__(self, win, view=None, url=None, lazy_title=None):
         self.win, self.app = win, win.app
@@ -614,6 +686,9 @@ class Tab:
 
     def load(self, url):
         self.lazy_url = None
+        if self.win.tor and not self.app.tor.ready and url.startswith(("http:", "https:")):
+            self.tor_pending = url
+            return
         url = self.app.upgrade(url)
         self.set_channels(url)
         self.app.trusted_nav.add(id(self.view))
@@ -1188,17 +1263,19 @@ def subprocess_open(path):
 
 # ───────────────────────────── a browser window ─────────────────────────────
 class BrowserWindow(Gtk.ApplicationWindow):
-    def __init__(self, app, private=False):
+    def __init__(self, app, private=False, tor=False):
         super().__init__(application=app, title="Quicksilver")
-        self.app, self.private = app, private
+        self.app, self.private, self.tor = app, private or tor, tor
         self.tabs, self.closed, self.infobars = [], [], {}
         self.current = None
-        self.context = app.private_context() if private else app.context
+        self.context = app.tor_context() if tor else app.private_context() if private else app.context
         self.set_default_size(1360, 860)
         self.set_icon_name(DESKTOP_ID)
         self.get_style_context().add_class("qs-window")
-        if private:
+        if self.private:
             self.get_style_context().add_class("private")
+        if tor:
+            self.get_style_context().add_class("tor")
         if os.environ.get("QS_TEST_MONITOR"):  # automated runs: keep test windows off the main screen
             self.fullscreen_on_monitor(self.get_screen(), int(os.environ["QS_TEST_MONITOR"]))
         self._build()
@@ -1209,6 +1286,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
     # ---- layout: toolbar (header bar) / [ tab sidebar | content ]
     def _build(self):
         hb = Gtk.HeaderBar(show_close_button=False)
+        self.headerbar = hb
         hb.get_style_context().add_class("toolbar")
         self.set_titlebar(hb)
 
@@ -1358,7 +1436,8 @@ class BrowserWindow(Gtk.ApplicationWindow):
 
     def _main_menu(self):
         m = Gtk.Menu()
-        items = [("New Window", "Ctrl+N", lambda: self.app.new_window()), ("New Private Window", "Ctrl+Shift+P", lambda: self.app.new_window(private=True)), None,
+        items = [("New Window", "Ctrl+N", lambda: self.app.new_window()), ("New Private Window", "Ctrl+Shift+P", lambda: self.app.new_window(private=True)),
+                 ("New Private Window with Tor", "Alt+Shift+N", lambda: self.app.new_window(tor=True)), None,
                  ("Set up Quicksilver…", "", lambda: self.open_tab(WELCOME_URL)),
                  ("Extensions", "Ctrl+Shift+E", lambda: self.open_tab("quicksilver://app/extensions/extensions.html")),
                  ("Discover Websites", "Alt+Shift+D", lambda: self.open_tab("quicksilver://app/directory/directory.html")),
@@ -1435,7 +1514,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         self.add_accel_group(acc)
         C, S, A = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK, Gdk.ModifierType.MOD1_MASK
         keys = [("t", C, lambda: self.open_tab(HOME_URL)), ("w", C, lambda: self.close_tab(self.current)), ("T", C | S, self.reopen_closed),
-                ("n", C, lambda: self.app.new_window()), ("P", C | S, lambda: self.app.new_window(private=True)), ("l", C, self.focus_url),
+                ("n", C, lambda: self.app.new_window()), ("P", C | S, lambda: self.app.new_window(private=True)), ("N", A | S, lambda: self.app.new_window(tor=True)), ("l", C, self.focus_url),
                 ("F6", 0, self.focus_url), ("r", C, lambda: self.current.view.reload()), ("F5", 0, lambda: self.current.view.reload()),
                 ("R", C | S, lambda: self.current.view.reload_bypass_cache()), ("Left", A, lambda: self.current.view.go_back()),
                 ("Right", A, lambda: self.current.view.go_forward()), ("Home", A, self.go_home), ("d", C, self.bookmark_page),
@@ -1454,8 +1533,13 @@ class BrowserWindow(Gtk.ApplicationWindow):
             acc.connect(Gdk.keyval_from_name(key), mod, Gtk.AccelFlags.VISIBLE, lambda *_a, cb=cb: (cb(), True)[1])
 
     # ---- tabs
+    def show_tor_status(self):
+        self.headerbar.set_subtitle(self.app.tor.status or None)
+
     def new_view(self):
         ucm = WebKit2.UserContentManager()
+        if self.tor:
+            return WebKit2.WebView(web_context=self.context, user_content_manager=ucm, settings=self.app.tor_settings())
         if self.app.block_filter and self.app.prefs["adblock"]:
             ucm.add_filter(self.app.block_filter)
         rel = self.app.pool_peer(self.context)
@@ -2041,6 +2125,7 @@ class Quicksilver(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.add_main_option("private-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a private window", None)
+        self.add_main_option("tor-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a private window that connects through Tor", None)
         self.add_main_option("new-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a new window", None)
         self.add_main_option("app", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, "Open URL as its own app window, named NAME", "NAME")
         self.add_main_option("version", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Show version", None)
@@ -2086,6 +2171,7 @@ class Quicksilver(Gtk.Application):
         cm.set_persistent_storage(os.path.join(DATA, "web", "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
         self.context.set_favicon_database_directory(os.path.join(DATA, "favicons"))
         self.web_settings = WebKit2.Settings()
+        self.tor = TorProcess(self)
         self.apply_prefs()
         GLib.timeout_add_seconds(300, self.memory_saver)
         GLib.timeout_add_seconds(20, self.check_updates)
@@ -2227,6 +2313,26 @@ class Quicksilver(Gtk.Application):
         ctx.connect("download-started", self._download_started)
         return ctx
 
+    def tor_context(self):
+        """Ephemeral storage, and every request (DNS included) through Tor's SOCKS port."""
+        if not hasattr(self, "_tctx"):
+            dm = WebKit2.WebsiteDataManager.new_ephemeral()
+            self._tctx = self._make_context(dm)
+            dm.set_itp_enabled(True)
+            dm.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM, WebKit2.NetworkProxySettings.new(f"socks5://127.0.0.1:{self.tor.port}", None))
+        return self._tctx
+
+    def tor_settings(self):
+        if not hasattr(self, "_tsettings"):
+            s = WebKit2.Settings()
+            for name in ("user-agent", "enable-javascript", "enable-smooth-scrolling", "enable-webgl", "hardware-acceleration-policy"):
+                s.set_property(name, self.web_settings.get_property(name))
+            s.set_enable_webrtc(False)
+            s.set_enable_media_stream(False)
+            s.set_enable_developer_extras(False)
+            self._tsettings = s
+        return self._tsettings
+
     def private_context(self):
         if not hasattr(self, "_pctx"):
             self._pctx = self._make_context(WebKit2.WebsiteDataManager.new_ephemeral())
@@ -2320,6 +2426,8 @@ class Quicksilver(Gtk.Application):
             same = [w for w in self.get_windows() if getattr(w, "app_name", None) == opts["app"]]
             if same: same[0].present()
             else: self.new_window(url=urls[0]).app_mode(opts["app"])
+        elif opts.get("tor-window"):
+            self.new_window(tor=True, url=urls[0] if urls else None)
         elif opts.get("private-window"):
             self.new_window(private=True, url=urls[0] if urls else None)
         elif not wins:
@@ -2341,8 +2449,12 @@ class Quicksilver(Gtk.Application):
             run_test_script(self, opts["test"])
         return 0
 
-    def new_window(self, private=False, url=HOME_URL):
-        w = BrowserWindow(self, private=private)
+    def new_window(self, private=False, url=HOME_URL, tor=False):
+        if tor:
+            self.tor.start()
+        w = BrowserWindow(self, private=private, tor=tor)
+        if tor:
+            w.show_tor_status()
         if url is not False and (url or not w.tabs):
             w.open_tab(url or HOME_URL)
         w.present()
@@ -2506,6 +2618,7 @@ class Quicksilver(Gtk.Application):
         self.save_session()
         if self.prefs["clear_on_exit"]:
             self.context.get_website_data_manager().clear(WebKit2.WebsiteDataTypes.ALL, 0, None, None, None)
+        self.tor.stop()
         self.quit()
 
     # ---- downloads

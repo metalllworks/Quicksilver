@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Quicksilver Test",
+  "version": "1.0",
+  "description": "Checks content scripts, messaging, storage and popups in CI.",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage", "tabs"],
+  "host_permissions": ["https://example.com/*"],
+  "action": { "default_popup": "popup.html", "default_title": "Quicksilver Test" },
+  "content_scripts": [{ "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_end" }]
+}

@@ -18,6 +18,7 @@ headerbar.toolbar {
   min-height: 46px; padding: 4px 10px 2px;
 }
 window.private headerbar.toolbar { background-image: linear-gradient(to bottom, mix(@qs_bg2, #6b5bd6, 0.18), @qs_bg2); }
+window.tor headerbar.toolbar { background-image: linear-gradient(to bottom, mix(@qs_bg2, #7d4698, 0.24), @qs_bg2); }
 
 /* round glass buttons */
 headerbar.toolbar button {

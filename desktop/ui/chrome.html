@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src * data:; style-src 'self'">
+<title>Quicksilver</title>
+<link rel="stylesheet" href="chrome.css">
+</head>
+<body>
+<header id="bar">
+  <div id="brand"><img src="icon.png" alt=""><span>Quicksilver</span></div>
+  <button id="back" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button id="fwd" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  <button id="reload" title="Reload (F5)" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg></button>
+  <form id="urlform"><input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address and search bar"></form>
+  <div id="find" hidden><input id="findq" placeholder="Find in page" aria-label="Find in page"><button id="findx" aria-label="Close find">×</button></div>
+  <div id="exts"></div>
+  <button id="extbtn" title="Extensions (Ctrl+Shift+E)" aria-label="Extensions"><svg viewBox="0 0 24 24"><path d="M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4z"/></svg></button>
+  <div id="extpop" hidden></div>
+  <button id="menu" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
+  <div id="pop" hidden>
+    <button data-op="new">New tab</button>
+    <button data-op="private">New private window</button>
+    <button data-op="tor">New private window with Tor</button>
+    <button data-op="update">Check for updates</button>
+    <label>Search with <select id="engine"></select></label>
+    <label>Appearance <select id="mode"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+  </div>
+</header>
+<nav id="side" aria-label="Tabs">
+  <button id="newtab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New Tab</button>
+  <div id="torstate" hidden></div>
+  <ul id="tabs"></ul>
+</nav>
+<script src="chrome.js"></script>
+</body>
+</html>

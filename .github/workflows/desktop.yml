@@ -1,0 +1,119 @@
+name: Desktop builds
+
+on:
+  push:
+    branches: [next]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOR_VERSION: "16.0.3"
+  TOR_KEY: EF6E286DDA85EA2A4BA7DE684E2C6E8793298290
+
+jobs:
+  tor:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download and verify the Tor expert bundles
+        run: |
+          set -euo pipefail
+          gpg --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org
+          gpg --list-keys --with-colons torbrowser@torproject.org | grep -q "^fpr:::::::::$TOR_KEY:" || { echo "Signing key fingerprint doesn't match"; exit 1; }
+          base=https://archive.torproject.org/tor-package-archive/torbrowser/$TOR_VERSION
+          for p in windows-x86_64 macos-aarch64 macos-x86_64 linux-x86_64; do
+            f=tor-expert-bundle-$p-$TOR_VERSION.tar.gz
+            curl -sfLO "$base/$f"; curl -sfLO "$base/$f.asc"
+            gpg --status-fd 1 --verify "$f.asc" "$f" | tee v.txt
+            grep -q "VALIDSIG $TOR_KEY" v.txt || grep -q "VALIDSIG .* $TOR_KEY\$" v.txt || { echo "Bad signature on $f"; exit 1; }
+            mkdir -p tor/$p && tar xzf "$f" -C tor/$p
+            sha256sum "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: tor, path: tor }
+
+  windows:
+    needs: tor
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tor, path: tor }
+      - name: Build
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          ./desktop/win/build.ps1 -Tor "$PWD\tor\windows-x86_64"
+      - name: Package
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { $env:PATH += ";${env:ProgramFiles(x86)}\NSIS" }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; $env:PATH += ";${env:ProgramFiles(x86)}\NSIS" }
+          $v = (Get-Content VERSION -Raw).Trim()
+          makensis /V2 "/DVERSION=$v" installer.nsi
+          if ($LASTEXITCODE) { throw "makensis failed" }
+          Compress-Archive -Path dist\win\Quicksilver -DestinationPath dist\Quicksilver-Windows-portable.zip
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $env:QS_TEST_EXT = "$PWD\desktop\test\ext"
+          $out = "$PWD\selftest-windows"
+          $p = Start-Process desktop\dist\win\Quicksilver\Quicksilver.exe -ArgumentList "--selftest", "`"$out`"" -PassThru
+          if (-not $p.WaitForExit(14 * 60 * 1000)) { $p.Kill(); Write-Host "Self-test didn't finish" }
+          Write-Host "exit code $($p.ExitCode)"
+          Get-Content "$out\results.json" -ErrorAction Continue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows
+          path: |
+            selftest-windows
+            desktop/dist/Quicksilver-Setup.exe
+            desktop/dist/Quicksilver-Windows-portable.zip
+
+  macos:
+    needs: tor
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tor, path: tor }
+      - name: Build
+        run: desktop/mac/build.sh "$PWD/tor/macos-aarch64" "$PWD/tor/macos-x86_64"
+      - name: Self-test
+        run: |
+          QS_TEST_EXT="$PWD/desktop/test/ext" perl -e 'alarm 840; exec @ARGV' desktop/dist/mac/Quicksilver.app/Contents/MacOS/Quicksilver --selftest "$PWD/selftest-macos" || echo "exit $?"
+          cat selftest-macos/results.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos
+          path: |
+            selftest-macos
+            desktop/dist/Quicksilver-macOS-AppleSilicon.dmg
+            desktop/dist/Quicksilver-macOS-Intel.dmg
+
+  linux-tor:
+    needs: tor
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tor, path: bundles }
+      - name: Tor windows on Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-gi python3-gi-cairo gir1.2-webkit2-4.1 gir1.2-secret-1 xvfb dbus-x11 >/dev/null
+          mkdir -p tor && cp -r bundles/linux-x86_64/tor/* tor/ && cp -r bundles/linux-x86_64/data tor/data
+          chmod +x tor/tor
+          ldd tor/tor | grep -i "not found" && exit 1 || true
+          mkdir -p selftest-linux
+          QS_OUT="$PWD/selftest-linux" XDG_DATA_HOME="$RUNNER_TEMP/xdg" timeout 600 dbus-run-session xvfb-run -a -s "-screen 0 1600x1000x24" python3 quicksilver.py --test desktop/test/linux_tor.py || echo "exit $?"
+          cat selftest-linux/results.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-tor, path: selftest-linux }

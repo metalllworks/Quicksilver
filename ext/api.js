@@ -5,7 +5,7 @@
   "use strict";
   if (globalThis.__qsext) return;
   const C = __QS_CONFIG__;
-  const BASE = "chrome-extension://" + C.id + "/";
+  const BASE = C.base || "chrome-extension://" + C.id + "/";
   const handler = () => window.webkit.messageHandlers.qsext;
   const post = (m, a) => handler().postMessage({ t: C.token, m, a: a === undefined ? [] : a });
 
@@ -80,7 +80,7 @@
     onMessage, onConnect,
     onMessageExternal: new Ev(), onConnectExternal: new Ev(),
     onInstalled: new Ev(), onStartup: new Ev(), onSuspend: new Ev(), onUpdateAvailable: new Ev(),
-    getPlatformInfo: cb => local({ os: "linux", arch: "x86-64", nacl_arch: "x86-64" }, cb),
+    getPlatformInfo: cb => local({ os: C.os || "linux", arch: C.arch || "x86-64", nacl_arch: C.arch || "x86-64" }, cb),
     getBrowserInfo: cb => local({ name: "Quicksilver", vendor: "Quicksilver", version: "2.0", buildID: "0" }, cb),
     openOptionsPage: cb => call("runtime.openOptionsPage", [cb]),
     setUninstallURL: (u, cb) => local(undefined, cb),
