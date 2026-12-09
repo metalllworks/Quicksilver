@@ -138,35 +138,17 @@ static WKPreferencesRef sharedPrefs(bool tor)
     return p;
 }
 
-static void addBlocker(WKUserContentControllerRef ucc)
+// The bundle reads a page's group to know which blocking applies: none in Tor windows, no extension rules in private ones.
+static WKPageGroupRef pageGroup(bool priv, bool tor)
 {
-    if (app.blocker) WKUserContentControllerAddUserContentFilter(ucc, app.blocker);
-}
-static std::vector<WKUserContentControllerRef> g_uccs;
-
-static void compileBlocker()
-{
-    json list = json::parse(readText(appDir() + L"\\ui\\blocklist.json"), nullptr, false);
-    if (!list.is_array()) return;
-    json rules = json::array();
-    for (auto& h : list) {
-        std::string host = h.get<std::string>(), esc;
-        host = host.substr(0, host.find('/'));
-        for (char c : host) { if (c == '.') esc += "\\."; else esc += c; }
-        rules.push_back({ { "trigger", { { "url-filter", "^[a-z]+://([^/]+\\.)?" + esc + "[:/]" }, { "load-type", json::array({ "third-party" }) } } }, { "action", { { "type", "block" } } } });
+    static WKPageGroupRef groups[3] = {};
+    int i = tor ? 2 : priv ? 1 : 0;
+    if (!groups[i]) {
+        WKStringRef id = WKS(tor ? "qs-tor" : priv ? "qs-private" : "qs-normal");
+        groups[i] = WKPageGroupCreateWithIdentifier(id);
+        WKRelease(id);
     }
-    std::wstring dir = dataDir() + L"\\rules";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    WKStringRef path = WKS(U(dir)), id = WKS("blocklist"), src = WKS(rules.dump());
-    WKUserContentExtensionStoreRef store = WKUserContentExtensionStoreCreate(path);
-    WKUserContentExtensionStoreCompile(store, id, src, nullptr, [](WKUserContentFilterRef filter, WKUserContentExtensionStoreResult result, void*) {
-        if (!filter) { selftestNote("blocker", "compile failed " + std::to_string((int)result)); return; }
-        WKRetain(filter);
-        app.blocker = filter;
-        for (auto* u : g_uccs) addBlocker(u);
-        selftestNote("blocker", "compiled");
-    });
-    WKRelease(path); WKRelease(id); WKRelease(src);
+    return groups[i];
 }
 
 // ---- toolbar page <-> main
@@ -185,7 +167,7 @@ Win::Win(bool isPrivate, bool viaTor) : priv(isPrivate || viaTor), tor(viaTor)
     if (priv) {
         store = WKWebsiteDataStoreCreateNonPersistentDataStore();
         if (tor) {
-            WKURLRef proxy = WKU("socks5h://127.0.0.1:" + std::to_string(tor::port()));
+            WKURLRef proxy = WKU(tor::proxyURL());
             WKStringRef none = WKS("");
             WKWebsiteDataStoreEnableCustomNetworkProxySettings(store, proxy, none);
             WKRelease(proxy); WKRelease(none);
@@ -334,8 +316,8 @@ static void fetchFavicon(Tab* t)
     int id = t->id;
     WKPageEvaluateJavaScriptInMainFrame(t->page, js, (void*)(intptr_t)id, [](WKTypeRef r, WKErrorRef, void* ctx) {
         Tab* t = app.tabById((int)(intptr_t)ctx);
-        if (!t || !r || WKGetTypeID(r) != WKStringGetTypeID()) return;
-        std::string icon = S((WKStringRef)r);
+        std::string icon;
+        if (!t || !scriptResult(r, icon)) return;
         if (icon != t->favicon) { t->favicon = icon; t->win->sync(); ext::tabEvent("updated", t, { { "favIconUrl", icon } }); }
     });
     WKRelease(js);
@@ -443,6 +425,7 @@ static void setupPage(Tab* t)
         if (url.empty() || url.rfind("http", 0)) return;
         WKStringRef d = WKErrorCopyLocalizedDescription(e);
         std::string what = S(d);
+        { WKStringRef dom = WKErrorCopyDomain(e); selftestNote("loadFail " + url, { { "domain", S(dom) }, { "code", code }, { "what", what }, { "tor", t->win->tor } }); if (dom) WKRelease(dom); }
         if (d) WKRelease(d);
         if (t->win->tor && !tor::ready()) what = "Tor isn't connected yet. " + what;
         WKStringRef html = WKS(errorPage(url, what.empty() ? "The connection failed (" + std::to_string(code) + ")." : what));
@@ -543,8 +526,8 @@ Tab* Win::newTab(const std::string& url, bool focus, WKPageConfigurationRef conf
         WKPageConfigurationSetContext(c, app.context);
         WKPageConfigurationSetWebsiteDataStore(c, WKPageConfigurationGetWebsiteDataStore(pageConf));
         WKPageConfigurationSetPreferences(c, WKPageConfigurationGetPreferences(pageConf));
+        WKPageConfigurationSetPageGroup(c, pageGroup(priv, tor));
         WKUserContentControllerRef ucc = WKUserContentControllerCreate();
-        if (!tor) { addBlocker(ucc); g_uccs.push_back(ucc); WKRetain(ucc); }
         WKPageConfigurationSetUserContentController(c, ucc);
         WKRelease(ucc);
     }
@@ -705,7 +688,7 @@ void checkUpdates(bool manual)
     app.prefs["updateCheckedAt"] = now;
     app.savePrefs();
     inThread([manual] {
-        auto r = httpGet("https://api.github.com/repos/MercProjects/Quicksilver/releases/latest", { L"Accept: application/vnd.github+json" }, 4u << 20);
+        auto r = httpGet("https://api.github.com/repos/metalllworks/Quicksilver/releases/latest", { L"Accept: application/vnd.github+json" }, 4u << 20);
         json d = json::parse(r.body, nullptr, false);
         onUI([manual, r, d] {
             HWND owner = app.focused() ? app.focused()->hwnd : nullptr;
@@ -723,7 +706,7 @@ void checkUpdates(bool manual)
             std::string how = asset.is_null() ? "Get it from the download page." : "It downloads, installs and reopens by itself.";
             std::wstring text = W("Quicksilver " + v + " is out. You have " + have + ".\n\n" + how + "\n\n" + (asset.is_null() ? "Open the download page now?" : "Update now?"));
             if (MessageBoxW(owner, text.c_str(), L"Quicksilver", MB_YESNO | MB_ICONINFORMATION) != IDYES) return;
-            if (asset.is_null()) { ShellExecuteW(nullptr, L"open", L"https://github.com/MercProjects/Quicksilver/releases/latest", nullptr, nullptr, SW_SHOWNORMAL); return; }
+            if (asset.is_null()) { ShellExecuteW(nullptr, L"open", L"https://github.com/metalllworks/Quicksilver/releases/latest", nullptr, nullptr, SW_SHOWNORMAL); return; }
             std::string sha = asset.value("digest", "");
             if (sha.rfind("sha256:", 0) == 0) sha = sha.substr(7);
             if (sha.size() != 64) { MessageBoxW(owner, L"GitHub didn't list a checksum for the download, so it wasn't used.", L"Quicksilver", MB_OK | MB_ICONWARNING); return; }
@@ -863,7 +846,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
     app.context = WKContextCreateWithConfiguration(cc);
     WKRelease(cc);
     WKContextSetInitializationUserDataForInjectedBundle(app.context, ext::bundleInitData());
-    compileBlocker();
 
     Win* w = new Win(false, false);
     if (urls.empty()) w->newTab("");

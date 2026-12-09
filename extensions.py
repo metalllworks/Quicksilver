@@ -328,6 +328,7 @@ class ExtensionManager:
         self.toolbars = []       # (window, box)
         self.store_script = WebKit2.UserScript.new_for_world(self.store_js, WebKit2.UserContentInjectedFrames.TOP_FRAME,
                                                              WebKit2.UserScriptInjectionTime.END, "qsstore", STORE_PAGES, None)
+        self.take_imports(os.path.join(data_dir, "import"))
         reg = self.registry()
         for eid, meta in reg.items():
             path = os.path.join(self.dir, eid)
@@ -336,6 +337,49 @@ class ExtensionManager:
                     self.exts[eid] = Extension(self, eid, path, meta)
                 except Exception as e:
                     print("extension", eid, "failed to load:", e)
+
+    def take_imports(self, root):
+        """Extensions and preferences from Quicksilver on Windows or macOS, left in data/import/<win|mac> by Mercury's setup."""
+        for fam in ("win", "mac"):
+            src = os.path.join(root, fam)
+            if not os.path.isdir(src):
+                continue
+            try:
+                theirs = json.load(open(os.path.join(src, "extensions.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                theirs = {}
+            reg, left = self.registry(), []
+            for eid, r in (theirs.items() if isinstance(theirs, dict) else []):
+                if not re.fullmatch(r"[a-p]{32}", eid) or not isinstance(r, dict) or eid in reg:
+                    continue
+                parts = re.split(r"[\\/]+", str(r.get("path") or ""))
+                at = max((i for i, x in enumerate(parts) if x in ("extensions", "Extensions")), default=-1)
+                folder = os.path.join(src, *parts[at:]) if 0 <= at < len(parts) - 1 else ""
+                if not folder or not os.path.realpath(folder).startswith(os.path.realpath(src) + os.sep) or not os.path.isfile(os.path.join(folder, "manifest.json")):
+                    left.append(str(r.get("path") or eid))
+                    continue
+                dest = os.path.join(self.dir, eid)
+                shutil.rmtree(dest, ignore_errors=True)
+                shutil.copytree(folder, dest, symlinks=False)
+                reg[eid] = {"enabled": r.get("enabled", True) is not False, "source": "", "store": "folder", "installed": time.time()}
+                try:
+                    st = json.load(open(os.path.join(src, "extstore", eid + ".json"), encoding="utf-8"))
+                    if isinstance(st, dict) and not self.app.store.kv_get("extstore:" + eid):
+                        self.app.store.kv_set("extstore:" + eid, {k: v for k, v in st.items() if k in ("local", "sync") and isinstance(v, dict)})
+                except (OSError, ValueError):
+                    pass
+            self.app.store.kv_set("extensions", reg)
+            try:
+                theirs = json.load(open(os.path.join(src, "prefs.json"), encoding="utf-8"))
+                p = self.app.store.kv_get("prefs", {}) or {}
+                if isinstance(theirs, dict) and isinstance(theirs.get("engine"), str) and "engine" not in p:
+                    p["engine"] = theirs["engine"]
+                    self.app.store.kv_set("prefs", p)
+            except (OSError, ValueError):
+                pass
+            if left:
+                print("import: extensions loaded from folders outside Quicksilver's data weren't carried:", ", ".join(left))
+            shutil.rmtree(src, ignore_errors=True)
 
     # ---- registry -----------------------------------------------------------------------------------
     def registry(self):

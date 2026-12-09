@@ -9,7 +9,7 @@ def run(app):
     out["normalWindowCheck"] = yield ("eval", normal.current, "return document.body.innerText")
     w = app.new_window(tor=True)
     for _ in range(960):
-        if app.tor.ready or (app.tor.proc and app.tor.proc.poll() is not None):
+        if app.tor.ready or app.tor.proc is None or app.tor.proc.poll() is not None:
             break
         yield ("sleep", 0.25)
     out["torReady"], out["torStatus"] = app.tor.ready, app.tor.status

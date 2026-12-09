@@ -58,8 +58,11 @@ static void eval(WKPageRef page, const std::string& expr, std::function<void(jso
     WKPageEvaluateJavaScriptInMainFrame(page, s, fn, [](WKTypeRef r, WKErrorRef err, void* ctx) {
         auto* fn = (std::function<void(json)>*)ctx;
         json v;
-        if (r && WKGetTypeID(r) == WKStringGetTypeID()) v = json::parse(S((WKStringRef)r), nullptr, false);
+        std::string text;
+        if (scriptResult(r, text)) v = json::parse(text, nullptr, false);
+        else if (r) v = "unreadable result, type " + std::to_string(WKGetTypeID(r));
         else if (err) { WKStringRef d = WKErrorCopyLocalizedDescription(err); v = "error: " + S(d); if (d) WKRelease(d); }
+        else v = "no result and no error";
         (*fn)(v.is_discarded() ? json() : v);
         delete fn;
     });
@@ -117,28 +120,15 @@ void selftestStart()
     steps.push_back([w](auto next) {
         Tab* t = w->cur;
         load(t, "https://example.com/");
-        waitFor([t] { return !t->loading; }, 30000, [=](bool) {
+        waitFor([t] { return !t->loading; }, 30000, [=](bool ok) {
+            put("exampleLoaded", ok);
+            put("exampleURL", t->url());
             eval(t->page, "[document.title, location.href, document.querySelector('h1') && document.querySelector('h1').textContent]", [=](json v) {
                 put("example", v);
                 shot(w, "1-example");
                 next();
             });
         });
-    });
-
-    steps.push_back([w](auto next) {
-        eval(w->cur->page, R"(({
-            mse: typeof MediaSource !== 'undefined',
-            mseH264: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),
-            mseVp9: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/webm; codecs="vp9"'),
-            mp4: document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'),
-            webm: document.createElement('video').canPlayType('video/webm; codecs="vp9"'),
-            webgl: !!document.createElement('canvas').getContext('webgl'),
-            webgl2: !!document.createElement('canvas').getContext('webgl2'),
-            rtc: typeof RTCPeerConnection !== 'undefined',
-            wasm: typeof WebAssembly === 'object',
-            ua: navigator.userAgent
-        }))", [=](json v) { put("capabilities", v); next(); });
     });
 
     steps.push_back([w](auto next) {
@@ -149,7 +139,8 @@ void selftestStart()
         auto* fn = new std::function<void()>(next);
         WKPageCallAsyncJavaScript(t->page, s, args, nullptr, fn, [](WKTypeRef r, WKErrorRef, void* ctx) {
             auto* fn = (std::function<void()>*)ctx;
-            put("blocker", r && WKGetTypeID(r) == WKStringGetTypeID() ? json::parse(S((WKStringRef)r), nullptr, false) : json("no result"));
+            std::string text;
+            put("blocker", scriptResult(r, text) ? json::parse(text, nullptr, false) : json(r ? "unreadable result, type " + std::to_string(WKGetTypeID(r)) : std::string("no result")));
             (*fn)();
             delete fn;
         });
@@ -173,7 +164,7 @@ void selftestStart()
             waitFor([t] { return !t->loading; }, 30000, [=](bool) {
                 after(3000, [=] {
                     eval(t->page, "({ attr: document.documentElement.dataset.qsTest || null, reply: document.documentElement.dataset.qsReply || null,"
-                                  " stored: document.documentElement.dataset.qsStored || null, leaked: typeof window.__qsTestIsolated !== 'undefined',"
+                                  " stored: document.documentElement.dataset.qsStored || null, probe: document.documentElement.dataset.qsProbe || null, leaked: typeof window.__qsTestIsolated !== 'undefined',"
                                   " chromeInPage: typeof chrome !== 'undefined' && !!(chrome.runtime && chrome.runtime.id) })", [=](json v) {
                         put("extContent", v);
                         shot(w, "2-extension-content");
@@ -212,7 +203,10 @@ void selftestStart()
         });
     });
 
+    wchar_t only[16] = {};
+    if (GetEnvironmentVariableW(L"QS_TEST_ONLY", only, 16) && std::wstring(only) == L"tor") steps.clear();
     steps.push_back([](auto next) {
+        put("torProxy", tor::proxyKind());
         tor::start();
         Win* tw = new Win(true, true);
         MoveWindow(tw->hwnd, 40, 40, 1280, 860, TRUE);
@@ -232,6 +226,22 @@ void selftestStart()
                 });
             });
         });
+    });
+
+    // Last, since probing codecs can take the web process down on systems without Media Foundation.
+    steps.push_back([w](auto next) {
+        eval(w->cur->page, R"(({
+            mse: typeof MediaSource !== 'undefined',
+            mseH264: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),
+            mseVp9: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/webm; codecs="vp9"'),
+            mp4: document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'),
+            webm: document.createElement('video').canPlayType('video/webm; codecs="vp9"'),
+            webgl: !!document.createElement('canvas').getContext('webgl'),
+            webgl2: !!document.createElement('canvas').getContext('webgl2'),
+            rtc: typeof RTCPeerConnection !== 'undefined',
+            wasm: typeof WebAssembly === 'object',
+            ua: navigator.userAgent
+        }))", [=](json v) { put("capabilities", v); next(); });
     });
 
     after(1500, [steps] { chain(steps); });

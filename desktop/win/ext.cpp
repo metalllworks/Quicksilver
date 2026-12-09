@@ -34,6 +34,7 @@ struct Ext {
     bool bgReady = false, installed = false;
     std::vector<std::function<void()>> bgQueue;
     json session = json::object();
+    json sessionRules = json::array();
     SOCKET sock = INVALID_SOCKET;
 
     std::string name() const { return manifest.value("name", id); }
@@ -310,9 +311,79 @@ static void save()
     for (auto& [id, e] : g_exts) r[id] = { { "path", U(e->path) }, { "enabled", e->enabled }, { "port", e->port } };
     writeText(registryFile(), r.dump(1));
 }
+// declarativeNetRequest: which static rulesets are on and the dynamic rules, kept per extension.
+static std::wstring dnrFile(const std::string& id) { std::wstring d = dataDir() + L"\\extdnr"; CreateDirectoryW(d.c_str(), nullptr); return d + L"\\" + W(id) + L".json"; }
+static json dnrState(Ext* e) { json s = json::parse(readText(dnrFile(e->id)), nullptr, false); return s.is_object() ? s : json::object(); }
+static json staticRulesets(Ext* e) { return e->manifest.value("declarative_net_request", json::object()).value("rule_resources", json::array()); }
+static std::vector<std::string> enabledRulesets(Ext* e)
+{
+    json st = dnrState(e);
+    std::vector<std::string> on;
+    if (st.contains("enabled") && st["enabled"].is_array()) { for (auto& i : st["enabled"]) if (i.is_string()) on.push_back(i.get<std::string>()); }
+    else for (auto& r : staticRulesets(e)) if (r.value("enabled", false) && r.contains("id")) on.push_back(r["id"].get<std::string>());
+    return on;
+}
+static json dnrPlan(Ext* e)
+{
+    json files = json::array();
+    auto on = enabledRulesets(e);
+    for (auto& r : staticRulesets(e)) {
+        if (!r.contains("id") || std::find(on.begin(), on.end(), r["id"].get<std::string>()) == on.end()) continue;
+        std::wstring p = e->file(r.value("path", ""));
+        if (!p.empty()) files.push_back(U(p));
+    }
+    json rules = dnrState(e).value("dynamic", json::array());
+    for (auto& r : e->sessionRules) rules.push_back(r);
+    return { { "files", files }, { "rules", rules } };
+}
+static json trackers()
+{
+    static json list;
+    if (list.is_null()) {
+        list = json::array();
+        json raw = json::parse(readText(appDir() + L"\\ui\\blocklist.json"), nullptr, false);
+        if (raw.is_array()) for (auto& h : raw) if (h.is_string()) list.push_back(h.get<std::string>().substr(0, h.get<std::string>().find('/')));
+    }
+    return list;
+}
+
 static json storage(Ext* e) { json s = json::parse(readText(storageFile(e->id)), nullptr, false); return s.is_object() ? s : json::object(); }
 
 // ---- the plan for the injected bundle
+// The sites an extension declared it may reach, as { scheme, host, sub } where an empty host with sub means any host.
+static json hostPerms(Ext* e)
+{
+    json hosts = json::array();
+    std::vector<std::string> pats;
+    for (auto k : { "permissions", "host_permissions" })
+        for (auto& p : e->manifest.value(k, json::array())) if (p.is_string()) pats.push_back(p.get<std::string>());
+    for (auto& p : pats) {
+        if (p == "<all_urls>" || p.rfind("*://*/", 0) == 0) { hosts.push_back({ { "scheme", "http" }, { "host", "" }, { "sub", true } }); hosts.push_back({ { "scheme", "https" }, { "host", "" }, { "sub", true } }); continue; }
+        std::smatch m;
+        if (!std::regex_match(p, m, std::regex(R"(^(\*|https?|wss?)://([^/]*)/.*$)"))) continue;
+        std::string scheme = m[1], host = m[2];
+        bool sub = host.rfind("*.", 0) == 0 || host == "*";
+        if (sub) host = host == "*" ? "" : host.substr(2);
+        for (auto sc : scheme == "*" ? std::vector<std::string>{ "http", "https" } : std::vector<std::string>{ scheme }) hosts.push_back({ { "scheme", sc }, { "host", host }, { "sub", sub } });
+    }
+    return hosts;
+}
+static bool permitted(const json& hosts, const std::string& url)
+{
+    std::smatch m;
+    if (!std::regex_match(url, m, std::regex(R"(^(https?)://([^/?#:]+)(:\d+)?([/?#].*)?$)", std::regex::icase))) return false;
+    std::string scheme = m[1], host = m[2];
+    for (auto& c : scheme) c = (char)tolower((unsigned char)c);
+    for (auto& c : host) c = (char)tolower((unsigned char)c);
+    for (auto& h : hosts) {
+        if (h.value("scheme", "") != scheme) continue;
+        std::string want = h.value("host", "");
+        bool sub = h.value("sub", false);
+        if ((sub && want.empty()) || host == want || (sub && host.size() > want.size() && host.compare(host.size() - want.size() - 1, std::string::npos, "." + want) == 0)) return true;
+    }
+    return false;
+}
+
 static json plan()
 {
     json exts = json::array();
@@ -326,22 +397,9 @@ static json plan()
             scripts.push_back({ { "matches", cs.value("matches", json::array()) }, { "exclude", cs.value("exclude_matches", json::array()) }, { "js", js }, { "css", css },
                 { "all", cs.value("all_frames", false) }, { "start", cs.value("run_at", "") == "document_start" }, { "main", cs.value("world", "") == "MAIN" } });
         }
-        json hosts = json::array();
-        std::vector<std::string> pats;
-        for (auto k : { "permissions", "host_permissions", "optional_host_permissions" })
-            for (auto& p : e->manifest.value(k, json::array())) if (p.is_string()) pats.push_back(p.get<std::string>());
-        for (auto& p : pats) {
-            if (p == "<all_urls>" || p.rfind("*://*/", 0) == 0) { hosts.push_back({ { "scheme", "http" }, { "host", "" }, { "sub", true } }); hosts.push_back({ { "scheme", "https" }, { "host", "" }, { "sub", true } }); continue; }
-            std::smatch m;
-            if (!std::regex_match(p, m, std::regex(R"(^(\*|https?|wss?)://([^/]*)/.*$)"))) continue;
-            std::string scheme = m[1], host = m[2];
-            bool sub = host.rfind("*.", 0) == 0 || host == "*";
-            if (sub) host = host == "*" ? "" : host.substr(2);
-            for (auto sc : scheme == "*" ? std::vector<std::string>{ "http", "https" } : std::vector<std::string>{ scheme }) hosts.push_back({ { "scheme", sc }, { "host", host }, { "sub", sub } });
-        }
-        exts.push_back({ { "id", id }, { "origin", e->origin }, { "shim", config(e, "content", e->token) }, { "scripts", scripts }, { "hosts", hosts } });
+        exts.push_back({ { "id", id }, { "origin", e->origin }, { "shim", config(e, "content", e->token) }, { "scripts", scripts }, { "dnr", dnrPlan(e) } });
     }
-    return { { "exts", exts } };
+    return { { "exts", exts }, { "trackers", trackers() } };
 }
 WKTypeRef bundleInitData() { return WKS(plan().dump()); }
 static void pushPlan()
@@ -366,7 +424,8 @@ static void js(WKPageRef page, const std::string& world, const std::string& code
             auto fn = it->second;
             g_pending.erase(it);
             if (err) { WKStringRef d = WKErrorCopyLocalizedDescription(err); std::string m = S(d); if (d) WKRelease(d); return fn(nullptr, m.empty() ? "Script error" : m); }
-            json v = r && WKGetTypeID(r) == WKStringGetTypeID() ? json::parse(S((WKStringRef)r), nullptr, false) : json();
+            std::string text;
+            json v = scriptResult(r, text) ? json::parse(text, nullptr, false) : json();
             fn(v.is_discarded() ? json() : v, "");
         });
         WKRelease(s); WKRelease(args);
@@ -500,7 +559,8 @@ static void api(Ext* e, const std::string& ctx, WKPageRef page, Tab* tab, const 
         if (!data.is_object()) data = json::object();
         json changes = json::object();
         if (m == "storage.set") {
-            for (auto& [k, v] : A(1, json::object()).items()) {
+            json items = A(1, json::object());
+            for (auto& [k, v] : items.items()) {
                 changes[k] = data.contains(k) ? json{ { "oldValue", data[k] }, { "newValue", v } } : json{ { "newValue", v } };
                 data[k] = v;
             }
@@ -516,7 +576,90 @@ static void api(Ext* e, const std::string& ctx, WKPageRef page, Tab* tab, const 
         if (!changes.empty()) emitExt(e, "storage.onChanged", { changes, area }, false, true);
         return;
     }
+    if (m.rfind("dnr.", 0) == 0) {
+        std::string f = m.substr(4);
+        auto filtered = [&](const json& rules) {
+            json ids = A(0, json::object()).value("ruleIds", json());
+            if (!ids.is_array()) return rules;
+            json out = json::array();
+            for (auto& r : rules) if (std::find(ids.begin(), ids.end(), r.value("id", 0)) != ids.end()) out.push_back(r);
+            return out;
+        };
+        auto update = [&](json rules, std::function<void(json)> store) {
+            json o = A(0, json::object());
+            std::set<int> drop;
+            for (auto& i : o.value("removeRuleIds", json::array())) if (i.is_number_integer()) drop.insert(i.get<int>());
+            json kept = json::array();
+            std::set<int> ids;
+            for (auto& r : rules) if (!drop.count(r.value("id", 0))) { kept.push_back(r); ids.insert(r.value("id", 0)); }
+            for (auto& r : o.value("addRules", json::array())) {
+                if (!r.is_object() || !r.contains("id") || !r["id"].is_number_integer() || r["id"].get<int>() < 1) return fail("Rule with id " + (r.is_object() ? r.value("id", json()).dump() : std::string("?")) + " is invalid.");
+                if (!ids.insert(r["id"].get<int>()).second) return fail("Rule with id " + std::to_string(r["id"].get<int>()) + " does not have a unique ID.");
+                if (!r.contains("action") || !r["action"].is_object() || !r["action"].contains("type")) return fail("Rule with id " + std::to_string(r["id"].get<int>()) + " is missing an action.");
+                kept.push_back(r);
+            }
+            store(kept);
+            pushPlan();
+            ok(nullptr);
+        };
+        if (f == "getEnabledRulesets") return ok(enabledRulesets(e));
+        if (f == "updateEnabledRulesets") {
+            json o = A(0, json::object());
+            auto on = enabledRulesets(e);
+            std::set<std::string> known;
+            for (auto& r : staticRulesets(e)) if (r.contains("id")) known.insert(r["id"].get<std::string>());
+            for (auto k : { "disableRulesetIds", "enableRulesetIds" })
+                for (auto& i : o.value(k, json::array())) if (!i.is_string() || !known.count(i.get<std::string>())) return fail("Invalid ruleset id: " + i.dump() + ".");
+            for (auto& i : o.value("disableRulesetIds", json::array())) on.erase(std::remove(on.begin(), on.end(), i.get<std::string>()), on.end());
+            for (auto& i : o.value("enableRulesetIds", json::array())) if (std::find(on.begin(), on.end(), i.get<std::string>()) == on.end()) on.push_back(i.get<std::string>());
+            json st = dnrState(e);
+            st["enabled"] = on;
+            writeText(dnrFile(e->id), st.dump());
+            pushPlan();
+            return ok(nullptr);
+        }
+        if (f == "getDynamicRules") return ok(filtered(dnrState(e).value("dynamic", json::array())));
+        if (f == "getSessionRules") return ok(filtered(e->sessionRules));
+        if (f == "updateDynamicRules") return update(dnrState(e).value("dynamic", json::array()), [&](json r) { json st = dnrState(e); st["dynamic"] = r; writeText(dnrFile(e->id), st.dump()); });
+        if (f == "updateSessionRules") return update(e->sessionRules, [&](json r) { e->sessionRules = r; });
+        if (f == "isRegexSupported") {
+            try { std::regex(A(0, json::object()).value("regex", ""), std::regex::ECMAScript); return ok({ { "isSupported", true } }); }
+            catch (...) { return ok({ { "isSupported", false }, { "reason", "syntaxError" } }); }
+        }
+        if (f == "getAvailableStaticRuleCount") return ok(300000);
+        if (f == "getMatchedRules") return ok({ { "rulesMatchedInfo", json::array() } });
+        if (f == "setExtensionActionOptions" || f == "testMatchOutcome") return ok(f == "testMatchOutcome" ? json{ { "matchedRules", json::array() } } : json());
+        return fail("declarativeNetRequest." + f + " is not available");
+    }
     if (m == "runtime.sendMessage") return sendToExtension(e, A(0), sender, page, ok, fail);
+    if (m == "net.fetch") {
+        // An extension page's request to another site, made here because WebKit can't grant it cross-origin access.
+        std::string url = A(0, ""), method = A(1, "GET");
+        json hosts = hostPerms(e);
+        if (ctx == "content" || !permitted(hosts, url)) return fail("Failed to fetch");
+        for (auto& c : method) c = (char)toupper((unsigned char)c);
+        std::vector<std::pair<std::string, std::string>> headers;
+        static const std::set<std::string> forbidden = { "host", "content-length", "cookie", "cookie2", "connection", "keep-alive", "transfer-encoding", "te", "upgrade", "trailer", "origin", "referer", "proxy-authorization" };
+        for (auto& h : A(2, json::array())) {
+            if (!h.is_array() || h.size() != 2 || !h[0].is_string() || !h[1].is_string()) continue;
+            std::string k = h[0].get<std::string>(), lk = k;
+            for (auto& c : lk) c = (char)tolower((unsigned char)c);
+            if (forbidden.count(lk) || lk.rfind("sec-", 0) == 0 || lk.rfind("proxy-", 0) == 0) continue;
+            headers.push_back({ k, h[1].get<std::string>() });
+        }
+        headers.push_back({ "Origin", "chrome-extension://" + e->id });
+        std::string body = A(3).is_string() ? unbase64(A(3).get<std::string>()) : std::string();
+        inThread([=] {
+            auto r = httpRequest(method, url, headers, body, 64u << 20, [hosts](const std::string& next) { return permitted(hosts, next); });
+            onUI([=] {
+                if (r.status == 0 || !r.error.empty()) return fail("Failed to fetch");
+                json hs = json::array();
+                for (auto& [k, v] : r.headers) hs.push_back({ k, v });
+                ok({ { "status", r.status }, { "statusText", r.statusText }, { "url", r.url }, { "headers", hs }, { "body", base64(r.body) } });
+            });
+        });
+        return;
+    }
     if (m == "tabs.sendMessage") {
         Tab* t = A(0).is_number_integer() ? app.tabById(A(0).get<int>()) : nullptr;
         if (!t) return fail("No tab with id: " + A(0).dump());
@@ -854,8 +997,9 @@ static void fitPopup(Win* w)
     WKPageEvaluateJavaScriptInMainFrame(WKViewGetPage(it->second.view), s, w, [](WKTypeRef r, WKErrorRef, void* ctx) {
         Win* w = (Win*)ctx;
         auto it = g_popups.find(w);
-        if (it == g_popups.end() || !r || WKGetTypeID(r) != WKStringGetTypeID()) return;
-        json sz = json::parse(S((WKStringRef)r), nullptr, false);
+        std::string text;
+        if (it == g_popups.end() || !scriptResult(r, text)) return;
+        json sz = json::parse(text, nullptr, false);
         if (!sz.is_array() || sz.size() < 2) return;
         double s = w->scale();
         int cw = (int)(std::clamp(sz[0].get<double>(), 120.0, 800.0) * s), ch = (int)(std::clamp(sz[1].get<double>(), 40.0, 600.0) * s);
@@ -1093,7 +1237,9 @@ void addFromStore(Win* w, const std::string& url)
             std::error_code ec;
             if (!ok) {
                 fs::remove_all(tmp, ec);
-                MessageBoxW(owner, W("The extension couldn't be added. " + (r.error.empty() ? (r.status == 200 ? std::string("The download isn't an extension package.") : "The store answered " + std::to_string(r.status) + ".") : r.error)).c_str(), L"Quicksilver", MB_OK | MB_ICONWARNING);
+                std::string why = r.error.empty() ? (r.status == 200 ? std::string("The download isn't an extension package.") : "The store answered " + std::to_string(r.status) + ".") : r.error;
+                selftestNote("store-install", "failed: " + why);
+                if (!app.selftest) MessageBoxW(owner, W("The extension couldn't be added. " + why).c_str(), L"Quicksilver", MB_OK | MB_ICONWARNING);
                 return;
             }
             Ext* probe = load(tmp, true);
@@ -1142,6 +1288,7 @@ void remove(const std::string& id)
     std::wstring base = extDir();
     if (e->path.size() > base.size() && e->path.compare(0, base.size(), base) == 0) fs::remove_all(e->path, ec);
     DeleteFileW(storageFile(id).c_str());
+    DeleteFileW(dnrFile(id).c_str());
     delete e;
     save();
     pushPlan();

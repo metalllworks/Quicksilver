@@ -48,6 +48,8 @@ std::wstring W(const std::string& utf8);
 std::string U(const std::wstring& wide);
 std::string S(WKStringRef s);
 std::string S(WKURLRef u);
+// The value a page script returned: a string as it is, anything else as JSON. False when there was none.
+bool scriptResult(WKTypeRef r, std::string& out);
 WKStringRef WKS(const std::string& s);   // caller releases
 WKURLRef WKU(const std::string& s);      // caller releases
 
@@ -62,6 +64,14 @@ std::string fileURL(const std::wstring& path);
 // ---- network and crypto, synchronous (call off the UI thread)
 struct HttpResult { int status = 0; std::string body; std::string error; };
 HttpResult httpGet(const std::string& url, const std::vector<std::wstring>& headers = {}, size_t limit = 400u << 20);
+// Any method, http or https. Redirects are followed only to addresses `allow` accepts.
+struct HttpResponse {
+    int status = 0;
+    std::string statusText, url, body, error;
+    std::vector<std::pair<std::string, std::string>> headers;
+};
+HttpResponse httpRequest(const std::string& method, const std::string& url, const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body, size_t limit, std::function<bool(const std::string&)> allow);
 std::string sha256hex(const std::string& data);
 std::string base64(const std::string& data);
 
@@ -111,7 +121,6 @@ struct Win {
 struct App {
     WKContextRef context = nullptr;
     WKWebsiteDataStoreRef store = nullptr;
-    WKUserContentFilterRef blocker = nullptr;
     json prefs = json::object();
     std::vector<Win*> wins;
     Win* last = nullptr;
@@ -156,6 +165,8 @@ void start();
 bool ready();
 std::string status();
 int port();
+std::string proxyKind();
+std::string proxyURL();
 void stop();
 }
 

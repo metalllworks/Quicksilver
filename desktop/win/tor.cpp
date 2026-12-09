@@ -71,6 +71,7 @@ void start()
     std::wstring data = dataDir() + L"\\tor";
     CreateDirectoryW(data.c_str(), nullptr);
     std::wstring cmd = L"\"" + exe + L"\" --SocksPort " + std::to_wstring(g_port.load()) + L" --DataDirectory \"" + data + L"\" --ClientOnly 1 --AvoidDiskWrites 1"
+        + (proxyKind() == "http" ? L" --HTTPTunnelPort " + std::to_wstring(g_port.load() + 1) : L"")
         + L" --GeoIPFile \"" + dir + L"\\data\\geoip\" --GeoIPv6File \"" + dir + L"\\data\\geoip6\" --Log \"notice stdout\" --__OwningControllerProcess " + std::to_wstring(GetCurrentProcessId());
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
     HANDLE rd = nullptr, wr = nullptr;
@@ -109,6 +110,12 @@ void start()
             while ((nl = buf.find('\n')) != std::string::npos) {
                 std::string line = buf.substr(0, nl);
                 buf.erase(0, nl + 1);
+                if (app.selftest) {
+                    static std::vector<std::string> recent;
+                    recent.push_back(line);
+                    if (recent.size() > 60) recent.erase(recent.begin());
+                    onUI([copy = recent] { selftestNote("torLog", copy); });
+                }
                 std::smatch m;
                 if (!std::regex_search(line, m, boot)) continue;
                 int pct = std::stoi(m[1]);
@@ -128,6 +135,13 @@ void start()
 
 bool ready() { return g_ready; }
 int port() { return g_port; }
+// QS_TOR_PROXY=http routes Tor windows through Tor's HTTP CONNECT tunnel instead of SOCKS, for comparing the two in CI.
+std::string proxyKind()
+{
+    char v[16] = {};
+    return GetEnvironmentVariableA("QS_TOR_PROXY", v, sizeof(v)) && std::string(v) == "http" ? "http" : "socks5h";
+}
+std::string proxyURL() { return proxyKind() == "http" ? "http://127.0.0.1:" + std::to_string(g_port + 1) : "socks5h://127.0.0.1:" + std::to_string(g_port); }
 std::string status() { std::lock_guard<std::mutex> l(g_mutex); return g_text; }
 
 void stop()

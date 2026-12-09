@@ -4,7 +4,7 @@ Packaged installs (.deb, Arch package) are updated through the package manager w
     python3 updater.py check | install | --selftest"""
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
-REPO = "MercProjects/Quicksilver"
+REPO = "metalllworks/Quicksilver"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE = f"https://github.com/{REPO}/releases/latest"
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -280,6 +280,24 @@
     commands: { getAll: cb => local(Object.entries(C.manifest.commands || {}).map(([name, c]) => ({ name, description: c.description || "", shortcut: "" })), cb), onCommand: new Ev() },
   };
 
+  if (C.os === "win") {
+    const d = m => fn("dnr." + m);
+    api.declarativeNetRequest = {
+      MAX_NUMBER_OF_DYNAMIC_RULES: 30000, MAX_NUMBER_OF_SESSION_RULES: 5000, MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES: 5000, MAX_NUMBER_OF_UNSAFE_SESSION_RULES: 5000,
+      MAX_NUMBER_OF_REGEX_RULES: 1000, MAX_NUMBER_OF_STATIC_RULESETS: 100, MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50, GUARANTEED_MINIMUM_STATIC_RULES: 30000,
+      DYNAMIC_RULESET_ID: "_dynamic", SESSION_RULESET_ID: "_session",
+      RuleActionType: { BLOCK: "block", REDIRECT: "redirect", ALLOW: "allow", UPGRADE_SCHEME: "upgradeScheme", MODIFY_HEADERS: "modifyHeaders", ALLOW_ALL_REQUESTS: "allowAllRequests" },
+      ResourceType: { MAIN_FRAME: "main_frame", SUB_FRAME: "sub_frame", STYLESHEET: "stylesheet", SCRIPT: "script", IMAGE: "image", FONT: "font", OBJECT: "object", XMLHTTPREQUEST: "xmlhttprequest", PING: "ping", CSP_REPORT: "csp_report", MEDIA: "media", WEBSOCKET: "websocket", WEBTRANSPORT: "webtransport", WEBBUNDLE: "webbundle", OTHER: "other" },
+      DomainType: { FIRST_PARTY: "firstParty", THIRD_PARTY: "thirdParty" },
+      getEnabledRulesets: d("getEnabledRulesets"), updateEnabledRulesets: d("updateEnabledRulesets"),
+      getDynamicRules: d("getDynamicRules"), updateDynamicRules: d("updateDynamicRules"),
+      getSessionRules: d("getSessionRules"), updateSessionRules: d("updateSessionRules"),
+      isRegexSupported: d("isRegexSupported"), getAvailableStaticRuleCount: d("getAvailableStaticRuleCount"),
+      getMatchedRules: d("getMatchedRules"), setExtensionActionOptions: d("setExtensionActionOptions"), testMatchOutcome: d("testMatchOutcome"),
+      onRuleMatchedDebug: new Ev(),
+    };
+  }
+
   const root = new Proxy(api, { get: (t, p) => (p in t || typeof p !== "string" ? t[p] : (t[p] = stub(p))) });
   globalThis.chrome = root;
   globalThis.browser = root;
@@ -287,6 +305,109 @@
   /* storage.onChanged also fires area.onChanged */
   const sc = storage.onChanged._fire.bind(storage.onChanged);
   storage.onChanged._fire = (changes, name) => { sc(changes, name); storage[name] && storage[name].onChanged && storage[name].onChanged._fire(changes); };
+
+  if (C.os === "win" && C.ctx !== "content") {
+    /* Extension pages on Windows reach other sites through Quicksilver, limited to the hosts the extension declared. */
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    const toB64 = buf => { const b = new Uint8Array(buf); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+    const fromB64 = s => { const t = atob(s || ""); const b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return b; };
+    const elsewhere = u => { try { const x = new URL(u, location.href); return /^https?:$/.test(x.protocol) && x.origin !== location.origin; } catch (e) { return false; } };
+    const skip = new Set(["content-encoding", "content-length", "transfer-encoding"]);
+    const viaQuicksilver = async (url, method, headers, body, signal) => {
+      if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      let r;
+      try { r = await post("net.fetch", [url, method, headers, body]); } catch (e) { throw new TypeError("Failed to fetch"); }
+      if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      return r;
+    };
+    globalThis.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (!elsewhere(req.url)) return nativeFetch(input, init);
+      const body = req.method === "GET" || req.method === "HEAD" ? null : toB64(await req.arrayBuffer());
+      const r = await viaQuicksilver(req.url, req.method, [...req.headers], body, req.signal);
+      const empty = req.method === "HEAD" || [101, 204, 205, 304].includes(r.status);
+      const res = new Response(empty ? null : fromB64(r.body), { status: r.status, statusText: r.statusText, headers: r.headers.filter(([k]) => !skip.has(k.toLowerCase())) });
+      Object.defineProperty(res, "url", { value: r.url });
+      Object.defineProperty(res, "redirected", { value: r.url !== req.url });
+      return res;
+    };
+    const NativeXHR = globalThis.XMLHttpRequest;
+    globalThis.XMLHttpRequest = class extends EventTarget {
+      constructor() {
+        super();
+        this._x = null; this._h = []; this._rh = []; this._state = 0; this._status = 0; this._statusText = ""; this._body = null; this._url = "";
+        this.responseType = ""; this.timeout = 0; this.withCredentials = false; this.upload = new EventTarget();
+        for (const n of ["readystatechange", "load", "error", "abort", "timeout", "loadend", "loadstart", "progress"]) this["on" + n] = null;
+      }
+      _fire(n) { const ev = new Event(n); this.dispatchEvent(ev); if (typeof this["on" + n] === "function") this["on" + n].call(this, ev); }
+      _wire(x) {
+        for (const n of ["readystatechange", "load", "error", "abort", "timeout", "loadend", "loadstart", "progress"]) x.addEventListener(n, () => this._fire(n));
+        return x;
+      }
+      open(method, url, async = true, user, pass) {
+        this._m = String(method).toUpperCase(); this._u = new URL(url, location.href).href;
+        if (!elsewhere(this._u) || async === false) {
+          this._x = this._wire(new NativeXHR());
+          this._x.open(method, url, async, user, pass);
+          return;
+        }
+        this._x = null; this._h = []; this._state = 1; this._fire("readystatechange");
+      }
+      setRequestHeader(k, v) { if (this._x) return this._x.setRequestHeader(k, v); this._h.push([k, String(v)]); }
+      overrideMimeType(m) { if (this._x) this._x.overrideMimeType(m); }
+      getResponseHeader(k) { if (this._x) return this._x.getResponseHeader(k); const f = this._rh.filter(([n]) => n.toLowerCase() === String(k).toLowerCase()); return f.length ? f.map(([, v]) => v).join(", ") : null; }
+      getAllResponseHeaders() { if (this._x) return this._x.getAllResponseHeaders(); return this._rh.map(([k, v]) => k.toLowerCase() + ": " + v + "\r\n").join(""); }
+      abort() { if (this._x) return this._x.abort(); if (this._state && this._state < 4) { this._aborted = true; this._state = 4; this._fire("readystatechange"); this._fire("abort"); this._fire("loadend"); } }
+      async send(data) {
+        if (this._x) {
+          this._x.responseType = this.responseType; this._x.timeout = this.timeout; this._x.withCredentials = this.withCredentials;
+          return this._x.send(data);
+        }
+        let body = null;
+        if (data != null && this._m !== "GET" && this._m !== "HEAD") {
+          const req = new Request(this._u, { method: this._m, body: data, headers: this._h });
+          body = toB64(await req.arrayBuffer());
+          if (!this._h.some(([k]) => k.toLowerCase() === "content-type") && req.headers.get("content-type")) this._h.push(["Content-Type", req.headers.get("content-type")]);
+        }
+        this._fire("loadstart");
+        let timer = null, timedOut = false;
+        if (this.timeout > 0) timer = setTimeout(() => { timedOut = true; }, this.timeout);
+        let r = null;
+        try { r = await viaQuicksilver(this._u, this._m, this._h, body); } catch (e) { r = null; }
+        clearTimeout(timer);
+        if (this._aborted) return;
+        if (timedOut || !r) {
+          this._state = 4; this._fire("readystatechange"); this._fire(timedOut ? "timeout" : "error"); this._fire("loadend");
+          return;
+        }
+        this._status = r.status; this._statusText = r.statusText; this._rh = r.headers; this._url = r.url;
+        this._bytes = fromB64(r.body);
+        this._state = 2; this._fire("readystatechange");
+        this._state = 3; this._fire("readystatechange");
+        this._state = 4; this._fire("readystatechange"); this._fire("load"); this._fire("loadend");
+      }
+      _text() { return new TextDecoder().decode(this._bytes || new Uint8Array()); }
+      get readyState() { return this._x ? this._x.readyState : this._state; }
+      get status() { return this._x ? this._x.status : this._status; }
+      get statusText() { return this._x ? this._x.statusText : this._statusText; }
+      get responseURL() { return this._x ? this._x.responseURL : this._url; }
+      get responseXML() { return this._x ? this._x.responseXML : this._state === 4 ? new DOMParser().parseFromString(this._text(), "text/xml") : null; }
+      get responseText() { return this._x ? this._x.responseText : this._state === 4 ? this._text() : ""; }
+      get response() {
+        if (this._x) return this._x.response;
+        if (this._state !== 4) return this.responseType === "" || this.responseType === "text" ? "" : null;
+        const t = this.getResponseHeader("content-type") || "";
+        switch (this.responseType) {
+          case "json": try { return JSON.parse(this._text()); } catch (e) { return null; }
+          case "arraybuffer": return this._bytes.buffer;
+          case "blob": return new Blob([this._bytes], { type: t });
+          case "document": return new DOMParser().parseFromString(this._text(), t.includes("xml") ? "text/xml" : "text/html");
+          default: return this._text();
+        }
+      }
+    };
+    for (const [k, v] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })) globalThis.XMLHttpRequest[k] = v;
+  }
 
   if (C.ctx === "background") {
     /* Service-worker globals, so MV3 background scripts run as a page. */

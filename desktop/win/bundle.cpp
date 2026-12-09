@@ -1,6 +1,7 @@
 // Loaded by WebKit into every web process. Runs extension content scripts in one isolated world per extension,
 // gives extension pages and those worlds window.webkit.messageHandlers (qsext, qsstore), and carries their calls
-// to Quicksilver and the answers back. Quicksilver sends the list of extensions as the "plan".
+// to Quicksilver and the answers back. Quicksilver sends the list of extensions as the "plan". Also blocks requests:
+// Quicksilver's tracker list and extensions' declarativeNetRequest block and allow rules (see dnr.h).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <WebKit/WKBase.h>
@@ -13,6 +14,8 @@
 #include <WebKit/WKBundleFrame.h>
 #include <WebKit/WKBundleScriptWorld.h>
 #include <WebKit/WKBundlePageLoaderClient.h>
+#include <WebKit/WKBundlePageResourceLoadClient.h>
+#include <WebKit/WKURLRequest.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <fstream>
 #include <map>
@@ -22,6 +25,7 @@
 #include <vector>
 #include "json.hpp"
 #include "match.h"
+#include "dnr.h"
 
 using json = nlohmann::json;
 
@@ -32,6 +36,12 @@ static std::map<uint64_t, WKBundleFrameRef> g_frames;              // our ids fo
 static std::map<WKBundleFrameRef, uint64_t> g_frameIds;
 static std::map<WKBundleFrameRef, std::set<std::string>> g_done;   // per document: "<ext>|<index>" already injected
 static uint64_t g_nextFrame = 1;
+enum class Mode { Normal, Private, Tor };
+static std::map<WKBundlePageRef, Mode> g_modes;                     // from the page group Quicksilver gave the page
+static std::vector<std::string> g_trackers;                         // hosts blocked when loaded by another site
+static std::map<std::string, std::unique_ptr<qsdnr::Ruleset>> g_rules;   // extension id -> its rules
+static bool g_rulesStale = true;
+static std::map<WKBundleFrameRef, std::set<std::string>> g_allowAll;    // frames an extension's allowAllRequests rule covers
 
 static std::string str(WKStringRef s)
 {
@@ -227,7 +237,7 @@ static void didClearWindowObject(WKBundlePageRef, WKBundleFrameRef f, WKBundleSc
     inject(f, true);
 }
 static void didFinishDocumentLoad(WKBundlePageRef, WKBundleFrameRef f, WKTypeRef*, const void*) { inject(f, false); }
-static void didRemoveFrame(WKBundlePageRef, WKBundleFrameRef f, WKTypeRef*, const void*) { forgetFrame(f); }
+static void didRemoveFrame(WKBundlePageRef, WKBundleFrameRef f, WKTypeRef*, const void*) { forgetFrame(f); g_allowAll.erase(f); }
 
 static void evalIn(WKBundlePageRef page, const json& j)
 {
@@ -260,22 +270,76 @@ static void setPlan(WKTypeRef body)
     json p = json::parse(str((WKStringRef)body), nullptr, false);
     if (p.is_discarded()) return;
     g_plan = p;
-    WKBundleResetOriginAccessAllowLists(g_bundle);
+    g_rulesStale = true;
+}
+
+static void loadRules()
+{
+    g_rulesStale = false;
+    g_trackers.clear();
+    for (auto& h : g_plan.value("trackers", json::array())) if (h.is_string()) g_trackers.push_back(qsdnr::lower(h.get<std::string>()));
+    g_rules.clear();
     for (auto& e : g_plan.value("exts", json::array())) {
-        WKStringRef src = WKStringCreateWithUTF8CString(e.value("origin", "").c_str());
-        for (auto& h : e.value("hosts", json::array())) {
-            WKStringRef proto = WKStringCreateWithUTF8CString(h.value("scheme", "https").c_str());
-            WKStringRef host = WKStringCreateWithUTF8CString(h.value("host", "").c_str());
-            WKBundleAddOriginAccessAllowListEntry(g_bundle, src, proto, host, h.value("sub", false));
-            WKRelease(proto);
-            WKRelease(host);
-        }
-        WKRelease(src);
+        json d = e.value("dnr", json::object());
+        auto rs = std::make_unique<qsdnr::Ruleset>();
+        for (auto& f : d.value("files", json::array()))
+            if (f.is_string()) rs->addAll(json::parse(readFile(f.get<std::string>()), nullptr, false));
+        rs->addAll(d.value("rules", json::array()));
+        if (!rs->empty()) g_rules[e.value("id", "")] = std::move(rs);
     }
+}
+
+// Returning no request cancels it.
+static WKURLRequestRef willSendRequest(WKBundlePageRef page, WKBundleFrameRef frame, uint64_t, WKURLRequestRef request, WKURLResponseRef, const void*)
+{
+    auto keep = [&] { WKRetain(request); return request; };
+    auto m = g_modes.find(page);
+    Mode mode = m == g_modes.end() ? Mode::Normal : m->second;
+    if (mode == Mode::Tor) return keep();
+    WKURLRef u = WKURLRequestCopyURL(request);
+    qsdnr::Request q;
+    q.url = qsdnr::parse(str(u));
+    if (u) WKRelease(u);
+    if (!q.url.ok || (q.url.scheme != "http" && q.url.scheme != "https" && q.url.scheme != "ws" && q.url.scheme != "wss")) return keep();
+    if (g_rulesStale) loadRules();
+    q.lowerUrl = qsdnr::lower(q.url.full);
+    WKURLRef pu = WKBundleFrameCopyProvisionalURL(frame);
+    std::string provisional = str(pu);
+    if (pu) WKRelease(pu);
+    bool main = WKBundleFrameIsMainFrame(frame);
+    WKBundleFrameRef top = WKBundlePageGetMainFrame(page);
+    if (!provisional.empty() && provisional == q.url.full) {
+        q.frame = main ? 1 : 2;
+        if (!main && top) q.initiator = qsdnr::parse(frameURL(top));
+    } else {
+        q.initiator = qsdnr::parse(frameURL(frame));
+        if (!q.initiator.ok && top) q.initiator = qsdnr::parse(frameURL(top));
+    }
+    if (!extForOrigin(originOf(q.initiator.full)).empty()) return keep();
+    q.thirdParty = q.initiator.ok && qsdnr::site(q.url.host) != qsdnr::site(q.initiator.host);
+    if (q.frame == 0 && q.thirdParty && qsdnr::anyDomain(q.url.host, g_trackers)) return nullptr;
+    if (mode == Mode::Private) return keep();
+    if (q.frame) g_allowAll[frame].clear();
+    auto covered = g_allowAll.find(frame);
+    for (auto& [id, rs] : g_rules) {
+        if (q.frame == 0 && covered != g_allowAll.end() && covered->second.count(id)) continue;
+        qsdnr::Act a = rs->decide(q);
+        if (a == qsdnr::Act::AllowAll) g_allowAll[frame].insert(id);
+        if (a == qsdnr::Act::Block) return nullptr;
+    }
+    return keep();
 }
 
 static void didCreatePage(WKBundleRef, WKBundlePageRef page, const void*)
 {
+    WKStringRef group = WKBundlePageCopyGroupIdentifier(page);
+    std::string g = str(group);
+    if (group) WKRelease(group);
+    g_modes[page] = g == "qs-tor" ? Mode::Tor : g == "qs-private" ? Mode::Private : Mode::Normal;
+    WKBundlePageResourceLoadClientV0 r = {};
+    r.base.version = 0;
+    r.willSendRequestForFrame = willSendRequest;
+    WKBundlePageSetResourceLoadClient(page, &r.base);
     WKBundlePageLoaderClientV0 c = {};
     c.base.version = 0;
     c.didClearWindowObjectForFrame = didClearWindowObject;
@@ -283,6 +347,7 @@ static void didCreatePage(WKBundleRef, WKBundlePageRef page, const void*)
     c.didRemoveFrameFromHierarchy = didRemoveFrame;
     WKBundlePageSetPageLoaderClient(page, &c.base);
 }
+static void willDestroyPage(WKBundleRef, WKBundlePageRef page, const void*) { g_modes.erase(page); }
 static void didReceiveMessage(WKBundleRef, WKStringRef name, WKTypeRef body, const void*)
 {
     if (str(name) == "plan") setPlan(body);
@@ -301,6 +366,7 @@ extern "C" __declspec(dllexport) void WKBundleInitialize(WKBundleRef bundle, WKT
     WKBundleClientV1 c = {};
     c.base.version = 1;
     c.didCreatePage = didCreatePage;
+    c.willDestroyPage = willDestroyPage;
     c.didReceiveMessage = didReceiveMessage;
     c.didReceiveMessageToPage = didReceiveMessageToPage;
     WKBundleSetClient(bundle, &c.base);

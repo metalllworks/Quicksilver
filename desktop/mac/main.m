@@ -17,8 +17,8 @@
 #endif
 
 static const CGFloat SIDEBAR = 232, TOOLBAR = 52;
-static NSString* const RELEASE_API = @"https://api.github.com/repos/MercProjects/Quicksilver/releases/latest";
-static NSString* const RELEASE_PAGE = @"https://github.com/MercProjects/Quicksilver/releases/latest";
+static NSString* const RELEASE_API = @"https://api.github.com/repos/metalllworks/Quicksilver/releases/latest";
+static NSString* const RELEASE_PAGE = @"https://github.com/metalllworks/Quicksilver/releases/latest";
 
 @class QSWin, QSTab;
 static NSMutableArray<QSWin*>* wins;

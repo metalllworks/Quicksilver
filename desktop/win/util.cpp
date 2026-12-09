@@ -1,5 +1,8 @@
 #include "qs.h"
 #include <bcrypt.h>
+#include <JavaScriptCore/JavaScript.h>
+#include <WebKit/WKNumber.h>
+#include <WebKit/WKSerializedScriptValue.h>
 #include <shlobj.h>
 #include <wincodec.h>
 #include <winhttp.h>
@@ -167,6 +170,96 @@ HttpResult httpGet(const std::string& url, const std::vector<std::wstring>& head
     return r;
 }
 
+HttpResponse httpRequest(const std::string& method, const std::string& url, const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body, size_t limit, std::function<bool(const std::string&)> allow)
+{
+    HttpResponse r;
+    std::string cur = url, verb = method, data = body;
+    for (int hop = 0; hop < 8; hop++) {
+        std::wstring wu = W(cur);
+        URL_COMPONENTS uc = { sizeof(uc) };
+        wchar_t host[512] = {}, path[8192] = {}, extra[8192] = {};
+        uc.lpszHostName = host; uc.dwHostNameLength = 512;
+        uc.lpszUrlPath = path; uc.dwUrlPathLength = 8192;
+        uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 8192;
+        if (!WinHttpCrackUrl(wu.c_str(), 0, 0, &uc) || (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP)) { r.error = "Not an http or https address."; return r; }
+        HINTERNET s = WinHttpOpen(L"Quicksilver", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
+        std::wstring target = std::wstring(path) + extra;
+        HINTERNET q = c ? WinHttpOpenRequest(c, W(verb).c_str(), target.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+        auto close = [&] { if (q) WinHttpCloseHandle(q); if (c) WinHttpCloseHandle(c); if (s) WinHttpCloseHandle(s); };
+        DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER, decompress = WINHTTP_DECOMPRESSION_FLAG_ALL;
+        if (q) {
+            WinHttpSetOption(q, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof(never));
+            WinHttpSetOption(q, WINHTTP_OPTION_DECOMPRESSION, &decompress, sizeof(decompress));
+        }
+        std::wstring hdrs;
+        for (auto& [k, v] : headers) hdrs += W(k) + L": " + W(v) + L"\r\n";
+        bool ok = q && WinHttpSendRequest(q, hdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrs.c_str(), (DWORD)-1L,
+                                          data.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)data.data(), (DWORD)data.size(), (DWORD)data.size(), 0)
+                  && WinHttpReceiveResponse(q, nullptr);
+        if (!ok) { r.error = "Couldn't connect (" + std::to_string(GetLastError()) + ")."; close(); return r; }
+        DWORD status = 0, sz = sizeof(status);
+        WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            wchar_t loc[8192] = {};
+            DWORD ls = sizeof(loc);
+            bool has = WinHttpQueryHeaders(q, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc, &ls, WINHTTP_NO_HEADER_INDEX);
+            close();
+            if (!has) { r.error = "Redirect without a destination."; return r; }
+            std::string next = U(loc), origin = (uc.nScheme == INTERNET_SCHEME_HTTPS ? "https://" : "http://") + U(host);
+            if (uc.nPort != INTERNET_DEFAULT_HTTPS_PORT && uc.nPort != INTERNET_DEFAULT_HTTP_PORT) origin += ":" + std::to_string(uc.nPort);
+            if (next.rfind("//", 0) == 0) next = (uc.nScheme == INTERNET_SCHEME_HTTPS ? "https:" : "http:") + next;
+            else if (next.rfind("/", 0) == 0) next = origin + next;
+            else if (next.find("://") == std::string::npos) next = origin + U(path).substr(0, U(path).rfind('/') + 1) + next;
+            if (!allow(next)) { r.error = "Redirected to an address this extension can't reach."; return r; }
+            if (status == 303 || ((status == 301 || status == 302) && verb == "POST")) { verb = "GET"; data.clear(); }
+            cur = next;
+            continue;
+        }
+        r.status = (int)status;
+        r.url = cur;
+        wchar_t text[256] = {};
+        DWORD ts = sizeof(text);
+        if (WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_TEXT, WINHTTP_HEADER_NAME_BY_INDEX, text, &ts, WINHTTP_NO_HEADER_INDEX)) r.statusText = U(text);
+        DWORD hs = 0;
+        WinHttpQueryHeaders(q, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &hs, WINHTTP_NO_HEADER_INDEX);
+        if (hs) {
+            std::wstring raw(hs / sizeof(wchar_t), L'\0');
+            if (WinHttpQueryHeaders(q, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, raw.data(), &hs, WINHTTP_NO_HEADER_INDEX)) {
+                std::string all = U(raw.c_str());
+                size_t at = all.find("\r\n");
+                while (at != std::string::npos) {
+                    size_t end = all.find("\r\n", at + 2);
+                    std::string line = all.substr(at + 2, end == std::string::npos ? std::string::npos : end - at - 2);
+                    size_t colon = line.find(':');
+                    if (colon != std::string::npos && colon > 0) {
+                        std::string v = line.substr(colon + 1);
+                        while (!v.empty() && v[0] == ' ') v.erase(0, 1);
+                        r.headers.push_back({ line.substr(0, colon), v });
+                    }
+                    at = end;
+                }
+            }
+        }
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(q, &avail) || !avail) break;
+            size_t at = r.body.size();
+            r.body.resize(at + avail);
+            DWORD got = 0;
+            if (!WinHttpReadData(q, r.body.data() + at, avail, &got)) { r.body.resize(at); break; }
+            r.body.resize(at + got);
+            if (r.body.size() > limit) { r.error = "The response is too large."; break; }
+        }
+        close();
+        return r;
+    }
+    r.error = "Too many redirects.";
+    return r;
+}
+
 std::string sha256hex(const std::string& data)
 {
     BCRYPT_ALG_HANDLE alg = nullptr;
@@ -278,4 +371,34 @@ std::string capturePNG(HWND hwnd, RECT* screenRect)
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
     return png;
+}
+
+static std::string jsString(JSContextRef ctx, JSValueRef v)
+{
+    JSStringRef s = JSValueIsString(ctx, v) ? JSValueToStringCopy(ctx, v, nullptr) : JSValueCreateJSONString(ctx, v, 0, nullptr);
+    if (!s) return "null";
+    size_t n = JSStringGetMaximumUTF8CStringSize(s);
+    std::string out(n, '\0');
+    out.resize(JSStringGetUTF8CString(s, out.data(), n) - 1);
+    JSStringRelease(s);
+    return out;
+}
+
+bool scriptResult(WKTypeRef r, std::string& out)
+{
+    if (!r) return false;
+    WKTypeID t = WKGetTypeID(r);
+    if (t == WKStringGetTypeID()) { out = S((WKStringRef)r); return true; }
+    if (t == WKBooleanGetTypeID()) { out = WKBooleanGetValue((WKBooleanRef)r) ? "true" : "false"; return true; }
+    if (t == WKDoubleGetTypeID()) { out = json(WKDoubleGetValue((WKDoubleRef)r)).dump(); return true; }
+    if (t == WKUInt64GetTypeID()) { out = std::to_string(WKUInt64GetValue((WKUInt64Ref)r)); return true; }
+    if (t == WKSerializedScriptValueGetTypeID()) {
+        static JSGlobalContextRef ctx = JSGlobalContextCreate(nullptr);
+        JSValueRef exc = nullptr;
+        JSValueRef v = WKSerializedScriptValueDeserialize((WKSerializedScriptValueRef)r, ctx, &exc);
+        if (!v || exc) return false;
+        out = jsString(ctx, v);
+        return true;
+    }
+    return false;
 }

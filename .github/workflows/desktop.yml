@@ -66,12 +66,26 @@ jobs:
           if (-not $p.WaitForExit(14 * 60 * 1000)) { $p.Kill(); Write-Host "Self-test didn't finish" }
           Write-Host "exit code $($p.ExitCode)"
           Get-Content "$out\results.json" -ErrorAction Continue
+      - name: Tor windows, SOCKS and HTTP tunnel
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($kind in "socks5h", "http") {
+            $env:QS_TEST_ONLY = "tor"; $env:QS_TOR_PROXY = $kind
+            $out = "$PWD\selftest-tor-$kind"
+            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Quicksilver\tor" -ErrorAction SilentlyContinue
+            $p = Start-Process desktop\dist\win\Quicksilver\Quicksilver.exe -ArgumentList "--selftest", "`"$out`"" -PassThru
+            if (-not $p.WaitForExit(8 * 60 * 1000)) { $p.Kill(); Write-Host "Tor run ($kind) didn't finish" }
+            Get-Content "$out\results.json" -ErrorAction Continue
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows
           path: |
             selftest-windows
+            selftest-tor-socks5h
+            selftest-tor-http
             desktop/dist/Quicksilver-Setup.exe
             desktop/dist/Quicksilver-Windows-portable.zip
 
