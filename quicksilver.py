@@ -38,6 +38,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 UI = os.path.join(HERE, "ui")
 CINNABAR = os.path.join(HERE, "cinnabar", "web")  # Cinnabar suite, served at quicksilver://cinnabar/ (no browser bridge)
 CINNABAR_URL = "quicksilver://cinnabar/index.html"
+# sites that turn WebKit away with "update your browser" get a Chrome user agent
+CHROME_UA_SITES = ("canva.com",)
+CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 CINNABAR_VERIFY = "\0"
 DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "quicksilver", "data")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "quicksilver")
@@ -766,6 +769,8 @@ class Tab:
             self.win.hide_infobar(self)
         if event == WebKit2.LoadEvent.COMMITTED:
             self.app.trusted_nav.discard(id(view))
+            if not self.win.tor and view.get_settings() is not self.app.site_settings(uri):
+                view.set_settings(self.app.site_settings(uri))
             self.set_channels(uri)
             ok, self.cert, errs = view.get_tls_info()
             if uri.startswith("quicksilver://app/"):
@@ -819,6 +824,9 @@ class Tab:
         if dtype in (T.NAVIGATION_ACTION, T.NEW_WINDOW_ACTION):
             action = decision.get_navigation_action()
             uri = action.get_request().get_uri()
+            site = self.app.site_settings(uri)
+            if dtype == T.NAVIGATION_ACTION and not self.win.tor and site is not self.app.web_settings and site is not view.get_settings():
+                view.set_settings(site)
             if self.win.lockdown is self and not uri.startswith("quicksilver://cinnabar/forms.html"):   # Lockdown: the test page only
                 decision.ignore(); return True
             if app_scheme(uri):
@@ -2325,6 +2333,12 @@ class Quicksilver(Gtk.Application):
             dm.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM, WebKit2.NetworkProxySettings.new(f"socks5://127.0.0.1:{self.tor.port}", None))
         return self._tctx
 
+    def site_settings(self, uri):
+        host = urllib.parse.urlsplit(uri).hostname or ""
+        if any(host == d or host.endswith("." + d) for d in CHROME_UA_SITES):
+            return self.chrome_settings
+        return self.web_settings
+
     def tor_settings(self):
         if not hasattr(self, "_tsettings"):
             s = WebKit2.Settings()
@@ -2373,6 +2387,11 @@ class Quicksilver(Gtk.Application):
         hw = os.environ.get("QS_HW") or p["hw_accel"]
         s.set_hardware_acceleration_policy({"always": WebKit2.HardwareAccelerationPolicy.ALWAYS, "never": WebKit2.HardwareAccelerationPolicy.NEVER}.get(hw, WebKit2.HardwareAccelerationPolicy.ALWAYS))
         s.set_user_agent_with_application_details("Quicksilver", VERSION)
+        c = self.__dict__.setdefault("chrome_settings", WebKit2.Settings())
+        for spec in s.list_properties():
+            if spec.flags & 3 == 3 and not spec.flags & 8:  # readable, writable, not construct-only
+                c.set_property(spec.name, s.get_property(spec.name))
+        c.set_user_agent(CHROME_UA)
         dm = self.context.get_website_data_manager()
         dm.set_itp_enabled(p["itp"])
         dm.get_cookie_manager().set_accept_policy({"all": WebKit2.CookieAcceptPolicy.ALWAYS, "none": WebKit2.CookieAcceptPolicy.NEVER}.get(p["cookies"], WebKit2.CookieAcceptPolicy.NO_THIRD_PARTY))
