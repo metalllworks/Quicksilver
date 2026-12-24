@@ -46,4 +46,4 @@ The Linux edition also has WebExtensions support, saves passwords in the system 
 
 ## License
 
-See [LICENSE](LICENSE).
+See [LICENSE](LICENSE). The parts made by others are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
