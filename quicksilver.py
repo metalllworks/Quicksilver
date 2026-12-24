@@ -6,7 +6,7 @@ address bar, navigation, history, bookmarks, downloads, permissions, password
 storage (system keyring), sessions and settings. WebKit renders and runs the
 web pages, each in its own sandboxed web process.
 """
-import base64, html, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, weakref
+import base64, html, http.client, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, weakref
 from html.parser import HTMLParser
 # DONT FUCKING DELETE THIS
 # DONT FUCKING DELETE THIS
@@ -31,13 +31,16 @@ _GLib.set_prgname(DESKTOP_ID)
 _GLib.set_application_name("Quicksilver")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, JavaScriptCore, Pango, Secret, WebKit2
 
-VERSION = "2.3.0"
+VERSION = "2.4.4"
 CHANNEL = "Public Beta"
 APP_ID = os.environ.get("FLATPAK_ID") or "app.quicksilver.Browser"   # a flatpak may only own names under its own ID ("Failed to register: ServiceUnknown")
 HERE = os.path.dirname(os.path.realpath(__file__))
 UI = os.path.join(HERE, "ui")
 CINNABAR = os.path.join(HERE, "cinnabar", "web")  # Cinnabar suite, served at quicksilver://cinnabar/ (no browser bridge)
 CINNABAR_URL = "quicksilver://cinnabar/index.html"
+# sites that turn WebKit away with "update your browser" get a Chrome user agent
+CHROME_UA_SITES = ("canva.com",)
+CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 CINNABAR_VERIFY = "\0"
 DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "quicksilver", "data")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "quicksilver")
@@ -72,7 +75,7 @@ PREF_DEFAULTS = {
     "engine": "Google", "homepage": "", "startup": "restore", "download_dir": "", "ask_download": False,
     "cookies": "no-third-party", "itp": True, "history_enabled": True, "popups_block": True, "javascript": True,
     "hw_accel": "on-demand", "default_zoom": 1.0, "font_size": 16, "sidebar_width": 240, "sidebar_collapsed": False,
-    "suggestions": True, "devtools": True, "save_passwords": True, "spellcheck": True, "smooth_scroll": True,
+    "suggestions": True, "devtools": True, "save_passwords": True, "assistant": True, "spellcheck": True, "smooth_scroll": True,
     "perm_geolocation": "ask", "perm_notifications": "ask", "perm_camera": "ask", "perm_microphone": "ask",
     "clear_on_exit": False, "autoplay": "allow", "adblock": True, "https_upgrade": True, "memory_saver": 30, "memory_mode": "lean",
 }
@@ -83,6 +86,7 @@ ICONS = {
     "sidebar": '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.5 3v10"/>',
     "collapse": '<path d="M9.5 4.5 6 8l3.5 3.5M13 4.5 9.5 8l3.5 3.5"/>',
     "expand": '<path d="M6.5 4.5 10 8l-3.5 3.5M3 4.5 6.5 8 3 11.5"/>',
+    "assistant": '<path d="M8 14V2.5M3.5 3v3.5a4.5 4.5 0 0 0 9 0V3M6.3 4.2 8 2.5l1.7 1.7"/>',
     "plus": '<path d="M8 3v10M3 8h10"/>',
     "reload": '<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/>',
     "stop": '<path d="m4.5 4.5 7 7m0-7-7 7"/>',
@@ -211,6 +215,34 @@ def fetch(url, limit=5_000_000, timeout=15, accept="*/*"):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 Quicksilver/" + VERSION, "Accept": accept})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(limit), r.headers.get_content_type(), r.geturl()
+
+
+def mercury_weather():
+    """The weather (forecasts from MET Norway, a city list on this PC): Mercury's shared one, else the copy packaged with Quicksilver
+    for other systems. None when neither is here."""
+    try:
+        from mercury import weather as W
+        if os.path.exists(W.CITIES): return W
+    except ImportError: pass
+    try: import mercury_weather as W
+    except ImportError: return None
+    W.CITIES, W.CACHE = os.path.join(HERE, "cities.tsv.gz"), os.path.join(GLib.get_user_cache_dir(), "quicksilver")
+    W.agent = lambda: f"Quicksilver/{VERSION} https://mercproject.github.io"   # MET Norway asks every app to say what it is
+    return W if os.path.exists(W.CITIES) else None
+
+
+def home_weather(W, a):
+    """What the home page shows for a place. None while this session is locked or in the background: nobody would see it."""
+    s = os.environ.get("XDG_SESSION_ID")
+    if s and subprocess.run(["loginctl", "show-session", s, "-p", "Active", "--value"], capture_output=True, text=True).stdout.strip() == "no":
+        return None
+    f = bool(a.get("fahrenheit"))
+    try: fc = W.load(float(a["lat"]), float(a["lon"]), a.get("tz"), bool(a.get("again")))
+    except W.Unavailable as e: raise RuntimeError(str(e).replace("Mercury", "Quicksilver"))
+    now, day = W.now(fc), (W.days(fc, most=1) or [{}])[0]
+    sky, light = W.sky(now["code"])
+    return {"temp": W.degrees(now["temp"], f), "feels": W.degrees(now["feels"], f), "high": W.degrees(day.get("high"), f), "low": W.degrees(day.get("low"), f), "whole": day.get("whole", True),
+            "sky": sky and {"words": sky[0], "light": sky[1], "cloud": sky[2], "falls": sky[3], "thunder": sky[4], "day": light}, "at": fc["at"]}
 
 
 def in_thread(work, done):
@@ -484,6 +516,81 @@ background:#8fb39b;color:#0b1510;text-decoration:none;font-weight:600}} a.s{{bac
 
 
 # ───────────────────────────── one browser tab ─────────────────────────────
+class TorProcess:
+    """tor for Tor windows: the copy shipped next to Quicksilver (tor/tor), else the system's tor. Only Tor windows use its SOCKS port."""
+
+    def __init__(self, app):
+        self.app, self.proc, self.port, self.ready, self.status = app, None, 0, False, ""
+
+    def binary(self):
+        bundled = os.path.join(HERE, "tor", "tor")
+        return bundled if os.access(bundled, os.X_OK) else shutil.which("tor")
+
+    def set(self, text):
+        self.status = text
+        for w in self.app.get_windows():
+            if getattr(w, "tor", False):
+                w.show_tor_status()
+
+    def start(self):
+        if self.proc and self.proc.poll() is None:
+            return
+        if not self.port:
+            import socket
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = s.getsockname()[1]
+        exe = self.binary()
+        if not exe:
+            self.set("Tor isn't installed. Install the tor package to use Tor windows.")
+            return
+        data = os.path.join(DATA, "tor")
+        os.makedirs(data, mode=0o700, exist_ok=True)
+        args = [exe, "--SocksPort", str(self.port), "--DataDirectory", data, "--ClientOnly", "1", "--AvoidDiskWrites", "1",
+                "--Log", "notice stdout", "--__OwningControllerProcess", str(os.getpid())]
+        geo = os.path.join(HERE, "tor", "data", "geoip")
+        if os.path.exists(geo):
+            args += ["--GeoIPFile", geo, "--GeoIPv6File", geo + "6"]
+        try:
+            env = dict(os.environ)
+            if os.path.dirname(exe) == os.path.join(HERE, "tor"):
+                env["LD_LIBRARY_PATH"] = os.path.dirname(exe) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+            self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, bufsize=1, env=env)
+        except OSError as e:
+            self.set(f"Tor couldn't be started: {e}")
+            return
+        self.set("Connecting to Tor…")
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            m = re.search(r"Bootstrapped (\d+)%", line)
+            if not m:
+                continue
+            pct = int(m.group(1))
+            GLib.idle_add(self._ready if pct >= 100 else (lambda p=pct: (self.set(f"Connecting to Tor… {p}%"), False)[1]))
+        GLib.idle_add(self._stopped)
+
+    def _ready(self):
+        if not self.ready:
+            self.ready = True
+            self.set("")
+            for t in self.app.all_tabs():
+                if t.win.tor and getattr(t, "tor_pending", None):
+                    url, t.tor_pending = t.tor_pending, None
+                    t.load(url)
+        return False
+
+    def _stopped(self):
+        self.set("Tor stopped. Open a new Tor window to reconnect." if self.ready else "Tor stopped before it connected.")
+        self.ready = False
+        return False
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
 class Tab:
     def __init__(self, win, view=None, url=None, lazy_title=None):
         self.win, self.app = win, win.app
@@ -614,6 +721,9 @@ class Tab:
 
     def load(self, url):
         self.lazy_url = None
+        if self.win.tor and not self.app.tor.ready and url.startswith(("http:", "https:")):
+            self.tor_pending = url
+            return
         url = self.app.upgrade(url)
         self.set_channels(url)
         self.app.trusted_nav.add(id(self.view))
@@ -653,6 +763,9 @@ class Tab:
             self.app.safe(lambda: self.app.ext.attach(v.get_user_content_manager(), self))
         self.bridged = False
         v.connect("submit-form", self._submit_form)
+        self.assist = []   # Mercury Assistant's answers for this tab
+        v.get_user_content_manager().register_script_message_handler_in_world("qsAssist", "qsassist")   # WebKit drops a script world nothing is registered in, and the remembered selection with it
+        v.connect("context-menu", lambda *a: self.win.assist.menu(*a))
 
     def _title_changed(self, *_):
         if self.lazy_url:
@@ -688,6 +801,8 @@ class Tab:
             self.win.hide_infobar(self)
         if event == WebKit2.LoadEvent.COMMITTED:
             self.app.trusted_nav.discard(id(view))
+            if not self.win.tor and view.get_settings() is not self.app.site_settings(uri):
+                view.set_settings(self.app.site_settings(uri))
             self.set_channels(uri)
             ok, self.cert, errs = view.get_tls_info()
             if uri.startswith("quicksilver://app/"):
@@ -741,6 +856,9 @@ class Tab:
         if dtype in (T.NAVIGATION_ACTION, T.NEW_WINDOW_ACTION):
             action = decision.get_navigation_action()
             uri = action.get_request().get_uri()
+            site = self.app.site_settings(uri)
+            if dtype == T.NAVIGATION_ACTION and not self.win.tor and site is not self.app.web_settings and site is not view.get_settings():
+                view.set_settings(site)
             if self.win.lockdown is self and not uri.startswith("quicksilver://cinnabar/forms.html"):   # Lockdown: the test page only
                 decision.ignore(); return True
             if app_scheme(uri):
@@ -881,7 +999,7 @@ class Tab:
 
     def _submit_form(self, view, request):
         uri = view.get_uri() or ""
-        if self.win.private or not uri.startswith("https://") or not self.app.prefs["save_passwords"]:
+        if self.win.private or not uri.startswith("https://") or not self.app.prefs["save_passwords"] or not self.app.ext.saves_passwords():
             request.submit(); return
         origin = self._origin(uri)
 
@@ -930,6 +1048,15 @@ class Bridge:
             return self.ext_cmd(tab, m[4:], a, ok, fail)
         if m.startswith("sync."):
             return self.sync_cmd(tab, m[5:], a, ok, fail)
+        if m.startswith("weather."):
+            W = mercury_weather()
+            if m == "weather.about":
+                return ok(W and {"source": W.SOURCE, "license": W.LICENSE, "geonames": W.GEONAMES})
+            if W is None:
+                return fail("This copy of Quicksilver has no weather")
+            work = {"weather.find": lambda: [{"name": c["name"], "label": W.full(c), "lat": c["lat"], "lon": c["lon"], "tz": c["tz"]} for c in W.find(str(a.get("text") or "")[:80])],
+                    "weather.get": lambda: home_weather(W, a)}[m]
+            return in_thread(work, lambda r, err: fail(err) if err else ok(r))
         if m == "kv.get":
             keys = a.get("keys")
             if keys is None:
@@ -1013,6 +1140,10 @@ class Bridge:
                 app.sync.soon(5)
             if "adblock" in a:
                 app.apply_blocking()
+            for w in app.get_windows():
+                if "assistant" in a and isinstance(w, BrowserWindow):
+                    w.b_assist.set_visible(w.assist.allowed())
+                    if not w.assist.allowed(): w.assist.hide()
             ok(app.prefs)
         elif m == "history.search":
             ok(s.history(a.get("text", ""), a.get("limit", 300), a.get("start", 0), a.get("end")))
@@ -1187,18 +1318,363 @@ def subprocess_open(path):
 
 
 # ───────────────────────────── a browser window ─────────────────────────────
+# ---- Mercury Assistant: page summaries, questions about the page and writing tools, answered by Mercury's own local service
+ASSIST_PORT, ASSIST_LIMIT = 8077, 12000   # the service reads this many characters of text at a time
+WRITE_TOOLS = (("Proofread", "rewrite", "proofread"), ("Rewrite", "rewrite", "Make it read better and keep the meaning. Reply with the rewritten text only."),
+               ("Friendly", "rewrite", "friendly"), ("Professional", "rewrite", "professional"), ("Concise", "rewrite", "concise"),
+               ("Summary", "summarize", ""), ("Key points", "summarize", "key-points"), ("Table", "summarize", "table"))
+
+ASSIST_PAGE_JS = r"""
+let t = "", all = document.body ? document.body.innerText : "";
+try { if (document.querySelectorAll("*").length < 20000) t = (new Readability(document.cloneNode(true)).parse() || {}).textContent || ""; } catch (e) {}
+if (t.length < 400 || t.length < all.length * 0.15) t = all;
+return {title: document.title, text: t.replace(/[ \t\u00a0]+/g, " ").replace(/\s*\n\s*\n\s*/g, "\n\n").trim().slice(0, 400000)};"""
+
+# The selected text, or all of the text field being typed in. Passwords, codes and card fields are never read.
+ASSIST_GRAB_JS = r"""
+let d = document, e = d.activeElement;
+for (;;) {
+  if (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  else if (e && e.localName === "iframe") { let c = null; try { c = e.contentDocument; } catch (x) {} if (!c) break; d = c; e = c.activeElement; }
+  else break;
+}
+const area = e && e.localName === "textarea", line = e && e.localName === "input" && /^(text|search)$/.test(e.type);
+if (e && (e.localName === "input" && !line || /password|one-time-code|cc-/.test(e.autocomplete || ""))) return null;
+let s = null;
+if (area || line) {
+  let a = e.selectionStart, b = e.selectionEnd;
+  if (a === b && area) { a = 0; b = e.value.length; }
+  s = {el: e, a, b, text: e.value.slice(a, b), edit: !e.readOnly && !e.disabled};
+} else {
+  const g = d.getSelection(), host = e && e.isContentEditable ? e : null;
+  if (g.rangeCount && !g.isCollapsed) s = {el: host, range: g.getRangeAt(0).cloneRange(), text: g.toString(), edit: !!host};
+  else if (host) { const r = d.createRange(); r.selectNodeContents(host); s = {el: host, range: r, text: host.innerText, edit: true}; }
+}
+if (!s || !s.text.trim()) return null;
+const all = window.qsPicked || (window.qsPicked = []), last = all[all.length - 1];
+if (!(last && last.el === s.el && last.a === s.a && last.b === s.b && last.text === s.text)) all.push(s);
+return {id: all.length - 1, text: s.text, edit: s.edit};"""
+
+ASSIST_REPLACE_JS = r"""
+const s = (window.qsPicked || [])[ID];
+if (!s || !s.el || !s.el.isConnected) return "gone";
+const d = s.el.ownerDocument, same = t => t.replace(/\s+/g, "") === s.text.replace(/\s+/g, "");
+s.el.focus();
+if (s.range) { const g = d.getSelection(); g.removeAllRanges(); g.addRange(s.range); if (!same(g.toString())) return "changed"; }
+else { if (s.el.value.slice(s.a, s.b) !== s.text) return "changed"; s.el.setSelectionRange(s.a, s.b); }
+return d.execCommand("insertText", false, TEXT) ? "ok" : "failed";"""
+
+
+def assist_available():
+    return bool(GLib.find_program_in_path("trident-assistant"))
+
+
+def assist_parts(text, size=ASSIST_LIMIT - 500, most=6):
+    """A long page in pieces the service can read whole, cut at line ends; (pieces, whether all of the page is in them)."""
+    out = []
+    while text and len(out) < most:
+        cut = len(text) if len(text) <= size else max(text.rfind("\n", size // 2, size), text.rfind(". ", size // 2, size) + 1) or size
+        if cut <= 0: cut = size
+        out.append(text[:cut]); text = text[cut:].lstrip()
+    return out, not text
+
+
+def assist_pick(text, question, size=ASSIST_LIMIT - 500):
+    """The parts of a long page that a question is about: the start, then the passages sharing the most words with it."""
+    if len(text) <= size: return text
+    bits, _ = assist_parts(text, 1400, 400)
+    words = {w for w in re.findall(r"\w+", question.lower()) if len(w) > 2}
+    score = lambda i: sum(len(w) * min(3, bits[i].lower().count(w)) for w in words)
+    keep, room = {0}, size - len(bits[0])
+    for i in sorted(range(1, len(bits)), key=lambda i: (-score(i), i)):
+        if len(bits[i]) + 2 > room: break
+        keep.add(i); room -= len(bits[i]) + 2
+    return "\n\n".join(bits[i] for i in sorted(keep))
+
+
+def assist_markup(text):
+    """An answer's Markdown as label markup. Links stay plain text, so nothing a page put in an answer can be clicked."""
+    def inline(s):
+        s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+        return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", re.sub(r"`([^`]+)`", r"\1", GLib.markup_escape_text(s)))
+    out, head = [], None
+    for l in text.strip().split("\n"):
+        s = l.strip()
+        if s.startswith("|") and s.count("|") > 1:   # a table row: its first cell, then the others under their headings
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            if head is None: head = cells; continue
+            if all(re.fullmatch(r":?-+:?", c) for c in cells): continue
+            out.append(f"<b>{inline(cells[0].replace('**', ''))}</b>" + "".join(f"\n{inline(k)}: {inline(c)}" for k, c in zip(head[1:], cells[1:]) if c) + "\n"); continue
+        head = None
+        m = re.match(r"#{1,6}\s+(.*)", s)
+        out.append(f"<b>{inline(m[1].replace('**', ''))}</b>" if m else re.sub(r"^(\s*)[-*]\s+", "\\1•  ", inline(l)))
+    return "\n".join(out).strip()
+
+
+class AssistCall:
+    """One request to the service. note(text) and got(words) then done(error or None) come back on the main loop."""
+    def __init__(self, req, parts, note, got, done):
+        self.dead, self.conn = False, None
+        say = lambda fn, *a: GLib.idle_add(lambda: (None if self.dead else fn(*a), False)[1])
+
+        def run():
+            err = None
+            try:
+                if len(parts) > 1:
+                    notes = []
+                    for i, p in enumerate(parts):
+                        say(note, f"Reading part {i + 1} of {len(parts)}…")
+                        notes.append("".join(self._words({**req, "style": "", "text": p})))
+                    say(note, "")
+                    req["text"] = "\n\n".join(notes)
+                else:
+                    req["text"] = parts[0]
+                for w in self._words(req): say(got, w)
+            except ConnectionRefusedError: err = "Mercury Assistant isn't running. It starts when you sign in to Mercury."
+            except Exception as e: err = str(e) or "Mercury Assistant stopped answering."
+            say(done, err)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _words(self, req):
+        if self.dead: return
+        body = {**req, "text": re.sub(r"</?\s*data\s*>", "", req["text"], flags=re.I)}   # the service marks page text with this tag, so a page can't close it early
+        self.conn = c = http.client.HTTPConnection("127.0.0.1", ASSIST_PORT, timeout=600)
+        try:
+            c.request("POST", "/v1/task", json.dumps(body).encode(), {"Content-Type": "application/json"})
+            r = c.getresponse()
+            if r.status != 200:
+                try: why = json.loads(r.read())["error"]["message"]
+                except (ValueError, KeyError, TypeError): why = f"Mercury Assistant couldn't answer ({r.status})."
+                raise RuntimeError(why)
+            for l in r:
+                if self.dead: return
+                l = l.decode("utf-8", "replace").strip()
+                if l == "data: [DONE]": return
+                if not l.startswith("data: {"): continue
+                d = json.loads(l[6:])
+                if d.get("error"): raise RuntimeError(d["error"].get("message") or "Mercury Assistant stopped answering.")
+                w = d["choices"][0]["delta"].get("content")
+                if w: yield w
+            raise RuntimeError("The answer was cut off.")
+        finally: c.close()
+
+    def stop(self):
+        self.dead = True
+        try: self.conn and self.conn.sock and self.conn.sock.shutdown(2)
+        except OSError: pass
+
+
+class AssistPanel(Gtk.EventBox):
+    """The Assistant beside the page. Every tab keeps its own answers, in memory only."""
+    def __init__(self, win):
+        super().__init__()
+        self.win, self.app, self.picked, self.labels = win, win.app, None, {}
+        self.set_halign(Gtk.Align.END); self.set_size_request(396, -1); self.set_no_show_all(True)
+        self.set_visible_window(False)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); self.add(col); col.get_style_context().add_class("assist")
+        top = Gtk.Box(spacing=8); col.pack_start(top, False, False, 0)
+        top.pack_start(icon("assistant", 16, "#ffffff"), False, False, 0)
+        t = Gtk.Label(label="Mercury Assistant", xalign=0); t.get_style_context().add_class("assist-title"); top.pack_start(t, True, True, 0)
+        x = icon_button("close", "Close (Esc)", self.close, 14); x.set_image(icon("close", 14, "#ffffff")); top.pack_end(x, False, False, 0)
+
+        page = Gtk.Box(spacing=8, homogeneous=True); col.pack_start(page, False, False, 0)
+        for name, style in (("Summarize page", ""), ("Key points", "key-points")):
+            page.pack_start(self._button(name, lambda s=style, n=name: self.page_task(n, {"task": "summarize", "style": s})), True, True, 0)
+
+        self.writing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); self.writing.get_style_context().add_class("assist-tile"); col.pack_start(self.writing, False, False, 0)
+        self.quote = Gtk.Label(xalign=0, wrap=True, max_width_chars=40, lines=2, ellipsize=Pango.EllipsizeMode.END); self.quote.get_style_context().add_class("assist-dim")
+        self.writing.pack_start(self.quote, False, False, 0)
+        g = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True); self.writing.pack_start(g, False, False, 0)
+        for i, (name, kind, style) in enumerate(WRITE_TOOLS):
+            g.attach(self._button(name, lambda k=kind, s=style, n=name: self.write(n, k, s)), i % 3, i // 3, 1, 1)
+        self.change = Gtk.Entry(placeholder_text="Describe a change or ask about it")
+        self.change.connect("activate", lambda e: self._typed(e, self.write_typed)); self.writing.pack_start(self.change, False, False, 0)
+
+        self.scroll = Gtk.ScrolledWindow(); self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); col.pack_start(self.scroll, True, True, 0)
+        self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); self.scroll.add(self.log)
+        self.ask = Gtk.Entry(placeholder_text="Ask about this page"); self.ask.connect("activate", lambda e: self._typed(e, self.question)); col.pack_start(self.ask, False, False, 0)
+        self.who = Gtk.Label(xalign=0, wrap=True, max_width_chars=48); self.who.get_style_context().add_class("assist-dim"); col.pack_start(self.who, False, False, 0)
+        self.connect("enter-notify-event", lambda *_: (self.look(), False)[1])   # what is selected may have changed since the panel opened
+        col.show_all(); self.writing.hide()
+
+    def _button(self, label, fn, main=False):
+        b = Gtk.Button(label=label); b.set_focus_on_click(False); b.connect("clicked", lambda *_: fn())
+        if main: b.get_style_context().add_class("main")
+        return b
+
+    def _typed(self, e, fn):
+        t = e.get_text().strip()
+        if t: e.set_text(""); fn(t)
+
+    # ---- open and close
+    def allowed(self):
+        return self.app.prefs["assistant"] and assist_available() and not self.win.tor and self.win.lockdown is None
+
+    def open(self, then=None):
+        if not self.allowed(): return
+        self.show(); self.render(); self.look(then)
+        threading.Thread(target=self._health, daemon=True).start()
+        ev = Gtk.get_current_event()
+        if then is None and ev and ev.type == Gdk.EventType.KEY_PRESS: self.ask.grab_focus()   # opened by mouse, the field keeps its hint
+
+    def close(self):
+        self.hide(); self.win.current and self.win.current.view.grab_focus()
+
+    def toggle(self): self.close() if self.get_visible() else self.open()
+
+    def _health(self):
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", ASSIST_PORT, timeout=4); c.request("GET", "/health"); a = json.loads(c.getresponse().read()).get("answers"); c.close()
+            t = "Answered on this computer. Nothing you ask leaves it." if a == "mercury" else f"Answers come from {({'claude': 'Claude', 'gpt': 'GPT'}).get(a, a)}. The text you ask about is sent to it."
+        except (OSError, ValueError, AttributeError, http.client.HTTPException): t = "Mercury Assistant isn't running. It starts when you sign in to Mercury."
+        GLib.idle_add(lambda: (self.who.set_text(t), False)[1])
+
+    # ---- what is selected
+    def readable(self):
+        return (self.win.current.view.get_uri() or "").startswith(("http://", "https://", "file://"))   # not Quicksilver's own pages (saved passwords) or extensions' (vaults)
+
+    def look(self, then=None):
+        tab = self.win.current
+
+        def got(r, err):
+            if tab is not self.win.current: return
+            self.picked = r and {**r, "tab": tab}
+            self.quote.set_text(" ".join(r["text"].split())[:300] if r else ""); self.writing.set_visible(bool(r))
+            then and then()
+        if self.readable(): self.app.ext.js(tab.view, ASSIST_GRAB_JS, "qsassist", got)
+        else: got(None, None)
+
+    # ---- requests
+    def write(self, name, kind, style):
+        p = self.picked
+        if not p: self.say(name, "Select some text on the page first."); return
+        self.run(name, {"task": kind, "style": style}, p["text"], p)
+
+    def write_typed(self, t):
+        p = self.picked
+        if not p: return
+        if t.endswith("?"): self.run(t, {"task": "ask", "question": t}, p["text"], p)
+        else: self.run(t, {"task": "rewrite", "style": t + ". Reply with the changed text only."}, p["text"], p)
+
+    def page_task(self, name, req):
+        tab = self.win.current
+        if not self.readable(): self.say(name, "Mercury Assistant can't read this page."); return
+
+        def got(r, err):
+            if not r or not r["text"]: self.say(name, "There's no text to read on this page.", tab); return
+            u = urllib.parse.urlsplit(tab.view.get_uri() or "")   # the address without its query, which can hold private tokens
+            self.run(name, {**req, "title": r["title"], "url": f"{u.scheme}://{u.hostname or ''}{u.path}"}, r["text"], None, tab)
+        self.app.ext.js(tab.view, self.app.readability_js + ASSIST_PAGE_JS, "qsassist", got)
+
+    def question(self, q):
+        before = next((m for m in reversed(self.win.current.assist) if m.get("done") and m["req"]["task"] == "ask" and not m["pick"]), None)
+        full = f"{q}\n(The question before this was: {before['name'][:300]}\nIts answer was: {before['text'][:900]})" if before else q
+        self.page_task(q, {"task": "ask", "question": full})
+
+    def say(self, name, text, tab=None):
+        tab = tab or self.win.current
+        tab.assist.append({"name": name, "text": "", "error": text, "note": "", "req": {"task": ""}, "pick": None}); self.render(tab)
+
+    def run(self, name, req, text, pick, tab=None):
+        tab = tab or (pick and pick["tab"]) or self.win.current
+        m = {"name": name, "text": "", "error": "", "note": "Thinking…", "req": req, "pick": pick, "src": text, "tail": ""}
+        whole = True
+        if req["task"] == "ask": parts = [assist_pick(text, req["question"])]
+        elif req["task"] == "summarize": parts, whole = assist_parts(text)
+        else: parts, whole = [text[:ASSIST_LIMIT]], len(text) <= ASSIST_LIMIT
+        if not whole: m["tail"] = "Only the first part of this text was read, because it is very long."
+        m["whole"] = whole
+
+        def note(t): m["note"] = t or "Thinking…"; self.paint(m)
+        def got(w): m["text"] += w; self.paint(m)
+        def done(err): m["text"] = re.sub(r"\A\s*```\w*\n(.*?)\n?```\s*\Z", r"\1", m["text"], flags=re.S); m["call"] = None; m["done"] = not err; m["error"] = err or ("" if m["text"].strip() else "Mercury Assistant had no answer."); self.render(tab)
+        tab.assist.append(m); del tab.assist[:-30]
+        m["call"] = AssistCall(dict(req), parts, note, got, done)
+        self.render(tab)
+
+    def stop(self, m):
+        if m.get("call"): m["call"].stop(); m["call"] = None; m["done"] = False; m["error"] = "" if m["text"] else "Stopped."; self.render()
+
+    def again(self, m): self.run(m["name"], m["req"], m["src"], m["pick"])
+
+    def replace(self, m, b):
+        tab = m["pick"]["tab"]
+
+        def got(r, err):
+            why = {"gone": "That text is no longer on the page. Copy the result instead.", "changed": "That text has changed since. Copy the result instead."}.get(r, "The page didn't accept the text. Copy the result instead.")
+            if r == "ok": m["tail"] = "Replaced. Ctrl+Z puts your text back."; m["used"] = True; tab.view.grab_focus()
+            else: m["tail"] = why
+            self.render(tab)
+        self.app.ext.js(tab.view, ASSIST_REPLACE_JS.replace("[ID]", f"[{int(m['pick']['id'])}]").replace("TEXT", json.dumps(m["text"].strip())), "qsassist", got)
+
+    # ---- drawing
+    def paint(self, m):
+        l = self.labels.get(id(m))
+        if not l: return
+        a = self.scroll.get_vadjustment(); end = a.get_value() >= a.get_upper() - a.get_page_size() - 40
+        if m["text"]: l.set_markup(assist_markup(m["text"]))
+        else: l.set_text(m["note"])
+        if end: self.to_end()
+
+    def to_end(self): GLib.timeout_add(30, lambda: (self.scroll.get_vadjustment().set_value(1e9), False)[1])
+
+    def render(self, tab=None):
+        if not self.get_visible() or (tab and tab is not self.win.current): return
+        for c in self.log.get_children(): self.log.remove(c)
+        self.labels = {}
+        for m in self.win.current.assist:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); box.get_style_context().add_class("assist-tile")
+            n = Gtk.Label(label=m["name"], xalign=0, wrap=True, max_width_chars=40); n.get_style_context().add_class("assist-name"); box.pack_start(n, False, False, 0)
+            if m["text"] or m.get("call"):
+                l = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=40, selectable=True); l.set_can_focus(False); box.pack_start(l, False, False, 0); self.labels[id(m)] = l; self.paint(m)
+            for t in (m["error"], m.get("tail") if not m.get("call") else ""):
+                if t: w = Gtk.Label(label=t, xalign=0, wrap=True, max_width_chars=40); w.get_style_context().add_class("assist-dim"); box.pack_start(w, False, False, 0)
+            row = Gtk.Box(spacing=6, homogeneous=True)
+            if m.get("call"): row.pack_start(self._button("Stop", lambda m=m: self.stop(m)), False, True, 0)
+            elif m["text"]:
+                p = m["pick"]
+                if m.get("done") and p and p["edit"] and m["whole"] and m["req"]["task"] != "ask" and not m.get("used"):
+                    b = self._button("Replace", lambda m=m: self.replace(m, None), True); row.pack_start(b, True, True, 0)
+                row.pack_start(self._button("Copy", lambda m=m: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m["text"].strip(), -1)), True, True, 0)
+            if not m.get("call") and m.get("src"): row.pack_start(self._button("Try again", lambda m=m: self.again(m)), True, True, 0)
+            if row.get_children(): box.pack_start(row, False, False, 0)
+            self.log.pack_start(box, False, False, 0)
+        self.log.show_all(); self.to_end()
+
+    # ---- right-click menu
+    def menu(self, view, menu, ev, hit):
+        if not self.allowed() or not self.readable(): return False
+        sel, edit = hit.context_is_selection(), hit.context_is_editable()
+
+        def add(where, label, fn):
+            a = Gio.SimpleAction.new("assist-" + re.sub(r"\W", "", label), None); a.connect("activate", lambda *_: fn()); where.append(WebKit2.ContextMenuItem.new_from_gaction(a, label, None))
+        if sel or edit:
+            sub = WebKit2.ContextMenu()
+            for name, kind, style in WRITE_TOOLS: add(sub, name, lambda n=name, k=kind, s=style: self.open(lambda: self.write(n, k, s)))
+            add(sub, "Describe a change…", lambda: self.open(lambda: self.change.grab_focus()))
+            menu.append(WebKit2.ContextMenuItem.new_separator()); menu.append(WebKit2.ContextMenuItem.new_with_submenu("Writing Tools", sub))
+        elif not (hit.context_is_link() or hit.context_is_image() or hit.context_is_media()):
+            menu.append(WebKit2.ContextMenuItem.new_separator())
+            add(menu, "Summarize Page", lambda: self.open(lambda: self.page_task("Summarize page", {"task": "summarize", "style": ""})))
+            add(menu, "Ask About This Page…", lambda: self.open(self.ask.grab_focus))
+        return False
+
+
 class BrowserWindow(Gtk.ApplicationWindow):
-    def __init__(self, app, private=False):
+    def __init__(self, app, private=False, tor=False):
         super().__init__(application=app, title="Quicksilver")
-        self.app, self.private = app, private
+        self.app, self.private, self.tor = app, private or tor, tor
+        self.assist = AssistPanel(self)
         self.tabs, self.closed, self.infobars = [], [], {}
         self.current = None
-        self.context = app.private_context() if private else app.context
+        self.context = app.tor_context() if tor else app.private_context() if private else app.context
         self.set_default_size(1360, 860)
         self.set_icon_name(DESKTOP_ID)
         self.get_style_context().add_class("qs-window")
-        if private:
+        if self.private:
             self.get_style_context().add_class("private")
+        if tor:
+            self.get_style_context().add_class("tor")
         if os.environ.get("QS_TEST_MONITOR"):  # automated runs: keep test windows off the main screen
             self.fullscreen_on_monitor(self.get_screen(), int(os.environ["QS_TEST_MONITOR"]))
         self._build()
@@ -1209,6 +1685,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
     # ---- layout: toolbar (header bar) / [ tab sidebar | content ]
     def _build(self):
         hb = Gtk.HeaderBar(show_close_button=False)
+        self.headerbar = hb
         hb.get_style_context().add_class("toolbar")
         self.set_titlebar(hb)
 
@@ -1256,6 +1733,9 @@ class BrowserWindow(Gtk.ApplicationWindow):
         hb.pack_end(wc)
         hb.pack_end(self.b_menu)
         hb.pack_end(btn("settings", "Settings (Ctrl+,)", lambda: self.open_tab("quicksilver://app/settings/settings.html")))
+        self.b_assist = btn("assistant", "Mercury Assistant (Alt+Shift+A)", self.assist_toggle)
+        self.b_assist.set_no_show_all(True); self.b_assist.set_visible(self.assist.allowed())
+        hb.pack_end(self.b_assist)
         hb.pack_end(self.app.ext.toolbar(self))
         self.b_dl = btn("download", "Downloads (Ctrl+J)", self.show_downloads)
         self.b_dl.set_no_show_all(True)
@@ -1313,6 +1793,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         self.status.set_no_show_all(True)
         overlay.add_overlay(self.status)
         overlay.set_overlay_pass_through(self.status, True)
+        overlay.add_overlay(self.assist)
         content.pack_start(overlay, True, True, 0)
 
         self.paned = Gtk.Paned()
@@ -1358,7 +1839,8 @@ class BrowserWindow(Gtk.ApplicationWindow):
 
     def _main_menu(self):
         m = Gtk.Menu()
-        items = [("New Window", "Ctrl+N", lambda: self.app.new_window()), ("New Private Window", "Ctrl+Shift+P", lambda: self.app.new_window(private=True)), None,
+        items = [("New Window", "Ctrl+N", lambda: self.app.new_window()), ("New Private Window", "Ctrl+Shift+P", lambda: self.app.new_window(private=True)),
+                 ("New Private Window with Tor", "Alt+Shift+N", lambda: self.app.new_window(tor=True)), None,
                  ("Set up Quicksilver…", "", lambda: self.open_tab(WELCOME_URL)),
                  ("Extensions", "Ctrl+Shift+E", lambda: self.open_tab("quicksilver://app/extensions/extensions.html")),
                  ("Discover Websites", "Alt+Shift+D", lambda: self.open_tab("quicksilver://app/directory/directory.html")),
@@ -1367,6 +1849,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
                  ("Passwords", "", lambda: self.open_tab("quicksilver://app/settings/settings.html#passwords")),
                  ("Recently Closed Tabs", "", self.recently_closed_menu), None,
                  ("Find in Page…", "Ctrl+F", self.show_find), ("Reader View", "F9", self.reader_view),
+                 *([("Mercury Assistant", "Alt+Shift+A", self.assist_toggle)] if assist_available() and not self.tor else []),
                  ("Zoom In", "Ctrl++", lambda: self.zoom(0.1)), ("Zoom Out", "Ctrl+-", lambda: self.zoom(-0.1)), ("Reset Zoom", "Ctrl+0", lambda: self.zoom(0)), None,
                  ("Print…", "Ctrl+P", self.print_page), ("Save Page As…", "Ctrl+S", self.save_page), ("View Page Source", "Ctrl+U", self.view_source),
                  ("Take Screenshot of Page", "Ctrl+Shift+S", self.screenshot), ("Developer Tools", "F12", self.devtools), None,
@@ -1396,6 +1879,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         """Mercury Lockdown for Cinnabar tests: full screen, kept on top, no browser shortcuts, no leaving the page,
         no closing the window, until the test is handed in. Leaving focus is still possible (the OS owns Alt+Tab); the test page records it."""
         self.lockdown = tab
+        if tab: self.assist.hide()
         flag = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "mercury-lockdown")   # Mercury's desktop pauses its own shortcuts while this exists
         try:
             if tab: open(flag, "w").write(str(os.getpid()))
@@ -1435,7 +1919,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         self.add_accel_group(acc)
         C, S, A = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK, Gdk.ModifierType.MOD1_MASK
         keys = [("t", C, lambda: self.open_tab(HOME_URL)), ("w", C, lambda: self.close_tab(self.current)), ("T", C | S, self.reopen_closed),
-                ("n", C, lambda: self.app.new_window()), ("P", C | S, lambda: self.app.new_window(private=True)), ("l", C, self.focus_url),
+                ("n", C, lambda: self.app.new_window()), ("P", C | S, lambda: self.app.new_window(private=True)), ("N", A | S, lambda: self.app.new_window(tor=True)), ("l", C, self.focus_url),
                 ("F6", 0, self.focus_url), ("r", C, lambda: self.current.view.reload()), ("F5", 0, lambda: self.current.view.reload()),
                 ("R", C | S, lambda: self.current.view.reload_bypass_cache()), ("Left", A, lambda: self.current.view.go_back()),
                 ("Right", A, lambda: self.current.view.go_forward()), ("Home", A, self.go_home), ("d", C, self.bookmark_page),
@@ -1446,7 +1930,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
                 ("ISO_Left_Tab", C | S, lambda: self.cycle(-1)), ("Page_Down", C, lambda: self.cycle(1)), ("Page_Up", C, lambda: self.cycle(-1)),
                 ("A", C | S, self.tab_search), ("h", C, lambda: self.open_tab("quicksilver://app/settings/settings.html#history")),
                 ("j", C, lambda: self.open_tab("quicksilver://app/settings/settings.html#downloads")),
-                ("comma", C, lambda: self.open_tab("quicksilver://app/settings/settings.html")), ("F9", 0, self.reader_view),
+                ("comma", C, lambda: self.open_tab("quicksilver://app/settings/settings.html")), ("F9", 0, self.reader_view), ("A", A | S, self.assist_toggle),
                 ("D", A | S, lambda: self.open_tab("quicksilver://app/directory/directory.html")), ("C", A | S, lambda: self.open_tab(CINNABAR_URL)), ("E", C | S, lambda: self.open_tab("quicksilver://app/extensions/extensions.html")), ("m", C, lambda: self.current.toggle_mute()),
                 ("q", C, self.app.quit_all), ("Escape", 0, self.escape), ("S", C | S, self.screenshot)]
         keys += [(str(i), C, (lambda i=i: self.select_index(i - 1 if i < 9 else -1))) for i in range(1, 10)]
@@ -1454,8 +1938,13 @@ class BrowserWindow(Gtk.ApplicationWindow):
             acc.connect(Gdk.keyval_from_name(key), mod, Gtk.AccelFlags.VISIBLE, lambda *_a, cb=cb: (cb(), True)[1])
 
     # ---- tabs
+    def show_tor_status(self):
+        self.headerbar.set_subtitle(self.app.tor.status or None)
+
     def new_view(self):
         ucm = WebKit2.UserContentManager()
+        if self.tor:
+            return WebKit2.WebView(web_context=self.context, user_content_manager=ucm, settings=self.app.tor_settings())
         if self.app.block_filter and self.app.prefs["adblock"]:
             ucm.add_filter(self.app.block_filter)
         rel = self.app.pool_peer(self.context)
@@ -1503,6 +1992,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         self.tab_updated(tab)
         self.app.safe(lambda: self.app.ext.tab_event("activated", tab))
         self._show_infobar(tab)
+        if self.assist.get_visible(): self.assist.render(); self.assist.look()
         if not (tab.view.get_uri() or "").startswith(HOME_URL) and tab.view.get_uri():
             tab.view.grab_focus()
         else:
@@ -1522,6 +2012,7 @@ class BrowserWindow(Gtk.ApplicationWindow):
         GLib.timeout_add(170, lambda: (row.get_parent() and row.get_parent().remove(row), False)[1])
         self.stack.remove(tab.view)
         self.infobars.pop(tab, None)
+        for m in tab.assist: m.get("call") and m["call"].stop()
         self.app.safe(lambda: (self.app.ext.tab_event("removed", tab), self.app.ext.view_gone(tab.view)))
         GLib.timeout_add(220, lambda: (tab.view.destroy(), False)[1])  # after the fold animation, not during it
         if not self.tabs:
@@ -1697,6 +2188,8 @@ class BrowserWindow(Gtk.ApplicationWindow):
     def escape(self):
         if self.find.get_search_mode():
             self.hide_find()
+        elif self.assist.get_visible():
+            self.assist.close()
         elif self.current.view.is_loading():
             self.current.view.stop_loading()
         elif self.url.has_focus():
@@ -1923,6 +2416,9 @@ class BrowserWindow(Gtk.ApplicationWindow):
         self.sidebar.set_visible(visible)
         self.get_titlebar().set_visible(visible)
 
+    def assist_toggle(self):
+        self.assist.toggle()
+
     def reader_view(self):
         v = self.current.view
         if (v.get_uri() or "").startswith(("quicksilver:", "about:")):
@@ -2005,11 +2501,13 @@ class BrowserWindow(Gtk.ApplicationWindow):
         box.set_size_request(380, -1)
         for d in self.app.downloads_list()[:8]:
             r = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            r.pack_start(Gtk.Label(label=os.path.basename(d["path"] or d["url"]) or d["url"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE), False, False, 0)
+            name = os.path.basename(d["path"]) if d["path"] else urllib.parse.unquote(os.path.basename(urllib.parse.urlsplit(d["url"]).path)) or d["url"]
+            # max_width_chars caps the popover: without it GTK sizes the label to the whole name and the popover runs off the window
+            r.pack_start(Gtk.Label(label=name, tooltip_text=name, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, width_chars=30, max_width_chars=30), False, False, 0)
             if d["state"] == "in_progress":
                 pb = Gtk.ProgressBar(fraction=d["progress"]); r.pack_start(pb, False, False, 0)
             line = Gtk.Box(spacing=6)
-            lab = Gtk.Label(label=d["status"], xalign=0); lab.get_style_context().add_class("dim-label")
+            lab = Gtk.Label(label=d["status"], tooltip_text=d["status"], xalign=0, ellipsize=Pango.EllipsizeMode.END, width_chars=10, max_width_chars=18); lab.get_style_context().add_class("dim-label")
             line.pack_start(lab, True, True, 0)
             acts = [("Cancel", "cancel")] if d["state"] == "in_progress" else ([("Open", "open"), ("Show in Folder", "reveal")] if d["state"] == "done" else [("Retry", "retry")])
             for label, act in acts:
@@ -2041,6 +2539,7 @@ class Quicksilver(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.add_main_option("private-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a private window", None)
+        self.add_main_option("tor-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a private window that connects through Tor", None)
         self.add_main_option("new-window", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open a new window", None)
         self.add_main_option("app", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, "Open URL as its own app window, named NAME", "NAME")
         self.add_main_option("version", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Show version", None)
@@ -2086,6 +2585,7 @@ class Quicksilver(Gtk.Application):
         cm.set_persistent_storage(os.path.join(DATA, "web", "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
         self.context.set_favicon_database_directory(os.path.join(DATA, "favicons"))
         self.web_settings = WebKit2.Settings()
+        self.tor = TorProcess(self)
         self.apply_prefs()
         GLib.timeout_add_seconds(300, self.memory_saver)
         GLib.timeout_add_seconds(20, self.check_updates)
@@ -2227,6 +2727,34 @@ class Quicksilver(Gtk.Application):
         ctx.connect("download-started", self._download_started)
         return ctx
 
+    def tor_context(self):
+        """Ephemeral storage, and every request (DNS included) through Tor's SOCKS port."""
+        if not hasattr(self, "_tctx"):
+            dm = WebKit2.WebsiteDataManager.new_ephemeral()
+            self._tctx = self._make_context(dm)
+            dm.set_itp_enabled(True)
+            dm.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM, WebKit2.NetworkProxySettings.new(f"socks5://127.0.0.1:{self.tor.port}", None))
+        return self._tctx
+
+    def site_settings(self, uri):
+        host = urllib.parse.urlsplit(uri).hostname or ""
+        if any(host == d or host.endswith("." + d) for d in CHROME_UA_SITES):
+            return self.chrome_settings
+        if uri.startswith(("chrome-extension://", "moz-extension://")) and getattr(self, "ext", None) and self.ext.get(host):
+            return self.ext.page_settings(self.ext.get(host))
+        return self.web_settings
+
+    def tor_settings(self):
+        if not hasattr(self, "_tsettings"):
+            s = WebKit2.Settings()
+            for name in ("user-agent", "enable-javascript", "enable-smooth-scrolling", "enable-webgl", "hardware-acceleration-policy"):
+                s.set_property(name, self.web_settings.get_property(name))
+            s.set_enable_webrtc(False)
+            s.set_enable_media_stream(False)
+            s.set_enable_developer_extras(False)
+            self._tsettings = s
+        return self._tsettings
+
     def private_context(self):
         if not hasattr(self, "_pctx"):
             self._pctx = self._make_context(WebKit2.WebsiteDataManager.new_ephemeral())
@@ -2264,6 +2792,11 @@ class Quicksilver(Gtk.Application):
         hw = os.environ.get("QS_HW") or p["hw_accel"]
         s.set_hardware_acceleration_policy({"always": WebKit2.HardwareAccelerationPolicy.ALWAYS, "never": WebKit2.HardwareAccelerationPolicy.NEVER}.get(hw, WebKit2.HardwareAccelerationPolicy.ALWAYS))
         s.set_user_agent_with_application_details("Quicksilver", VERSION)
+        c = self.__dict__.setdefault("chrome_settings", WebKit2.Settings())
+        for spec in s.list_properties():
+            if spec.flags & 3 == 3 and not spec.flags & 8:  # readable, writable, not construct-only
+                c.set_property(spec.name, s.get_property(spec.name))
+        c.set_user_agent(CHROME_UA)
         dm = self.context.get_website_data_manager()
         dm.set_itp_enabled(p["itp"])
         dm.get_cookie_manager().set_accept_policy({"all": WebKit2.CookieAcceptPolicy.ALWAYS, "none": WebKit2.CookieAcceptPolicy.NEVER}.get(p["cookies"], WebKit2.CookieAcceptPolicy.NO_THIRD_PARTY))
@@ -2320,6 +2853,8 @@ class Quicksilver(Gtk.Application):
             same = [w for w in self.get_windows() if getattr(w, "app_name", None) == opts["app"]]
             if same: same[0].present()
             else: self.new_window(url=urls[0]).app_mode(opts["app"])
+        elif opts.get("tor-window"):
+            self.new_window(tor=True, url=urls[0] if urls else None)
         elif opts.get("private-window"):
             self.new_window(private=True, url=urls[0] if urls else None)
         elif not wins:
@@ -2341,8 +2876,12 @@ class Quicksilver(Gtk.Application):
             run_test_script(self, opts["test"])
         return 0
 
-    def new_window(self, private=False, url=HOME_URL):
-        w = BrowserWindow(self, private=private)
+    def new_window(self, private=False, url=HOME_URL, tor=False):
+        if tor:
+            self.tor.start()
+        w = BrowserWindow(self, private=private, tor=tor)
+        if tor:
+            w.show_tor_status()
         if url is not False and (url or not w.tabs):
             w.open_tab(url or HOME_URL)
         w.present()
@@ -2473,7 +3012,7 @@ class Quicksilver(Gtk.Application):
         elif updater.pick(v, assets, kind):
             w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}).", [("Update now", lambda _: self._install_update(w, v, assets, kind)), ("Later", lambda _: None)])
         else:
-            w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}).", [("Download", lambda _: w.open_tab(updater.PAGE))])
+            w.ask(w.current, f"Quicksilver {v} is out (you have {VERSION}).", [("Download", lambda _: w.open_tab(updater.page(v)))])
 
     def _install_update(self, w, v, assets, kind):
         import updater
@@ -2506,6 +3045,7 @@ class Quicksilver(Gtk.Application):
         self.save_session()
         if self.prefs["clear_on_exit"]:
             self.context.get_website_data_manager().clear(WebKit2.WebsiteDataTypes.ALL, 0, None, None, None)
+        self.tor.stop()
         self.quit()
 
     # ---- downloads

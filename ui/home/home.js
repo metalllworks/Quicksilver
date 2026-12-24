@@ -85,7 +85,7 @@ function renderClock() {
   const dEl = $("#date");
   dEl.hidden = !S.clock.showDate;
   if (S.clock.showDate) {
-    const lang = navigator.language || "en-US";
+    const lang = /^[a-z]{2}/i.test(navigator.language) ? navigator.language : "en-US";   // a system with no language set says "C"
     if (lang.startsWith("en") && S.clock.ordinal) {
       const wd = now.toLocaleDateString(lang, { weekday: "long" });
       const mo = now.toLocaleDateString(lang, { month: "long" });
@@ -103,7 +103,7 @@ function scheduleClock() {
   const delay = step - (Date.now() % step) + 15;
   clockTimer = setTimeout(() => { renderClock(); scheduleClock(); }, delay);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderClock(); scheduleClock(); renderEvents(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderClock(); scheduleClock(); renderEvents(); renderWeather(); } });
 
 /* ================= upcoming events ================= */
 function dayStart(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
@@ -461,42 +461,74 @@ function moveSuggestion(delta) {
   return true;
 }
 
-/* ================= weather (Open-Meteo, no API key) ================= */
-const WX = { 0: ["☀️", "Clear"], 1: ["🌤️", "Mainly clear"], 2: ["⛅", "Partly cloudy"], 3: ["☁️", "Overcast"], 45: ["🌫️", "Fog"], 48: ["🌫️", "Rime fog"],
-  51: ["🌦️", "Light drizzle"], 53: ["🌦️", "Drizzle"], 55: ["🌧️", "Heavy drizzle"], 56: ["🌧️", "Freezing drizzle"], 57: ["🌧️", "Freezing drizzle"],
-  61: ["🌦️", "Light rain"], 63: ["🌧️", "Rain"], 65: ["🌧️", "Heavy rain"], 66: ["🌧️", "Freezing rain"], 67: ["🌧️", "Freezing rain"],
-  71: ["🌨️", "Light snow"], 73: ["🌨️", "Snow"], 75: ["❄️", "Heavy snow"], 77: ["🌨️", "Snow grains"], 80: ["🌦️", "Showers"], 81: ["🌧️", "Showers"],
-  82: ["⛈️", "Violent showers"], 85: ["🌨️", "Snow showers"], 86: ["❄️", "Snow showers"], 95: ["⛈️", "Thunderstorm"], 96: ["⛈️", "Thunderstorm, hail"], 99: ["⛈️", "Thunderstorm, hail"] };
+/* ================= weather (Mercury's shared weather: MET Norway) ================= */
+let wxAbout = null;   // the addresses to credit, or null where there is no weather service
+let wxTurn = 0;
 
-async function locate() {
-  if (S.weather.lat != null && S.weather.lon != null) return { lat: S.weather.lat, lon: S.weather.lon, name: S.weather.name };
-  const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { timeout: 10000, maximumAge: 3600e3 }));
-  return { lat: +pos.coords.latitude.toFixed(3), lon: +pos.coords.longitude.toFixed(3), name: "" };
-}
-async function renderWeather() {
-  const box = $("#weather");
-  box.hidden = !S.home.showWeather;
-  if (!S.home.showWeather) return;
-  try {
-    const loc = await locate();
-    const key = `wx:${loc.lat},${loc.lon},${S.weather.units}`;
-    let data = (await browser.storage.local.get(key))[key];
-    if (!data || Date.now() - data.ts > 30 * 60e3) {
-      const u = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current=temperature_2m,weather_code,apparent_temperature&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto&temperature_unit=${S.weather.units}`;
-      const r = await fetch(u, { credentials: "omit" });
-      if (!r.ok) throw new Error(`weather service HTTP ${r.status}`);
-      data = { ts: Date.now(), json: await r.json() };
-      await browser.storage.local.set({ [key]: data });
-    }
-    const c = data.json.current, dly = data.json.daily;
-    const [icon, label] = WX[c.weather_code] || ["🌡️", "—"];
-    const unit = S.weather.units === "fahrenheit" ? "°F" : "°C";
-    box.innerHTML = `<span class="wx" aria-hidden="true">${icon}</span><span class="temp">${Math.round(c.temperature_2m)}${unit}</span>
-      <span class="meta"><b>${qsEscape(loc.name || label)}</b><br>${loc.name ? qsEscape(label) + " · " : ""}H ${Math.round(dly.temperature_2m_max[0])}° L ${Math.round(dly.temperature_2m_min[0])}°</span>`;
-    box.title = `Feels like ${Math.round(c.apparent_temperature)}${unit} · Open-Meteo`;
-  } catch (e) {
-    box.innerHTML = `<span class="meta">Weather unavailable: ${qsEscape(e.message || "location denied")}. Set a city in Customize.</span>`;
+function skyIcon(k) {
+  const back = k.cloud, out = [];
+  if (k.light && k.day) {
+    const [x, y, r] = back ? [8.5, 7.5, 2.8] : [12, 12, 4.2];
+    const rays = [...Array(8)].map((_, i) => { const a = i * Math.PI / 4, c = Math.cos(a), s = Math.sin(a); return `M${(x + c * (r + 1.7)).toFixed(1)} ${(y + s * (r + 1.7)).toFixed(1)}l${(c * 1.7).toFixed(1)} ${(s * 1.7).toFixed(1)}`; });
+    out.push(`<circle cx="${x}" cy="${y}" r="${r}"/><path d="${(back ? rays.filter((_, i) => i > 2) : rays).join("")}"/>`);
+  } else if (k.light) out.push(back ? '<path d="M10.6 9A4.2 4.2 0 0 1 7 3a4.2 4.2 0 1 0 3.6 6z"/>' : '<path d="M19 14.2A7.5 7.5 0 0 1 9.8 5a7.5 7.5 0 1 0 9.2 9.2z"/>');
+  if (k.cloud) {
+    const d = "M8 17a3.4 3.4 0 0 1-.3-6.8 4.8 4.8 0 0 1 9.2-.9A3.9 3.9 0 0 1 17 17z";
+    if (out.length) out.splice(0, out.length, `<mask id="wx-behind"><path d="M0 0h24v24H0z" fill="#fff" stroke="none"/><path d="${d}" fill="#000" stroke="#000" stroke-width="3"/></mask><g mask="url(#wx-behind)">${out.join("")}</g>`);
+    out.push(`<path d="${d}" fill="rgba(233,238,243,.16)"/>`);
   }
+  const drop = x => `<path d="M${x} 19l-.9 2.6"/>`, flake = x => `<circle cx="${x}" cy="20.4" r=".7" fill="currentColor"/>`;
+  if (k.falls === "fog") out.push('<path d="M6 19.8h12M8 22.2h8"/>');
+  else if (k.falls) out.push([8.5, 12, 15.5].map((x, i) => k.thunder && i === 1 ? "" : k.falls === "snow" || k.falls === "sleet" && i !== 1 ? flake(x) : drop(x)).join(""));
+  if (k.thunder) out.push('<path d="m12.6 17.6-1.8 2.8h2.6l-1.8 2.8"/>');
+  return `<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</svg>`;
+}
+async function locate() {
+  if (S.weather.lat != null && S.weather.lon != null) return S.weather;
+  const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { timeout: 10000, maximumAge: 3600e3 }))
+    .catch(() => { throw new Error("Your location isn't available. Set a city in Customize."); });
+  return { lat: +pos.coords.latitude.toFixed(2), lon: +pos.coords.longitude.toFixed(2), name: "" };
+}
+async function renderWeather(again = false) {
+  const box = $("#weather"), turn = ++wxTurn;
+  wxAbout = await qs("weather.about").catch(() => null);
+  $("#weather-row").hidden = !wxAbout;
+  box.hidden = !wxAbout || !S.home.showWeather;
+  if (box.hidden) { $("#weather-opts").hidden = true; return; }
+  const credit = `<span class="by"><a href="${wxAbout.source}">Data from MET Norway</a> · <a href="${wxAbout.license}">CC BY 4.0</a></span>`;
+  try {
+    const loc = await locate(), fahrenheit = S.weather.units === "fahrenheit";
+    const w = await qs("weather.get", { lat: loc.lat, lon: loc.lon, tz: loc.tz || null, fahrenheit, again });
+    if (!w || turn !== wxTurn) return;
+    const deg = v => v == null ? "–" : `${v}°`, old = Date.now() / 1000 - w.at > 3 * 3600;
+    const words = w.sky ? w.sky.words : "", span = `<span class="range">${w.whole ? "" : "Rest of today: "}H ${deg(w.high)} L ${deg(w.low)}</span>`;
+    box.innerHTML = `${w.sky ? `<span class="wx" aria-hidden="true">${skyIcon(w.sky)}</span>` : ""}<span class="temp">${deg(w.temp)}${fahrenheit ? "F" : "C"}</span>
+      <span class="meta"><b>${qsEscape(loc.name || words || "Weather")}</b><br>${loc.name && words ? qsEscape(words) + "<br>" : ""}${span}<br>${credit}</span>`;
+    box.title = [w.feels == null ? "" : `Feels like ${deg(w.feels)}${fahrenheit ? "F" : "C"}`, old ? `From ${new Date(w.at * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""].filter(Boolean).join(" · ");
+  } catch (e) {
+    if (turn !== wxTurn) return;
+    box.innerHTML = `<span class="meta">${qsEscape(e.message || String(e))}<br>${credit}</span>`; box.title = "";
+  }
+}
+setInterval(() => { if (!document.hidden && S) renderWeather(); }, 30 * 60e3);   // the service answers from disk until there is something newer
+
+async function pickCity(c) {
+  await patch({ weather: { name: c.name, lat: c.lat, lon: c.lon, tz: c.tz } });
+  $("#weather-found").replaceChildren();
+  qsToast(`Weather location: ${c.label}`);
+  renderWeather(true); syncDrawer();
+}
+async function findCity() {
+  const text = $("#weather-city").value.trim(), found = $("#weather-found");
+  found.replaceChildren();
+  if (!text) { await patch({ weather: { name: "", lat: null, lon: null, tz: null } }); renderWeather(true); return; }
+  try {
+    const list = await qs("weather.find", { text });
+    if (!list.length) { qsToast(`Couldn't find "${text}"`); return; }
+    if (list.length === 1) { await pickCity(list[0]); return; }
+    found.append(...list.map(c => { const b = qsEl('<button class="btn small" type="button"></button>'); b.textContent = c.label; b.addEventListener("click", () => pickCity(c)); return b; }));
+    found.firstChild.focus();
+  } catch (e) { qsToast("City search failed: " + (e.message || e)); }
 }
 
 /* ================= tips ================= */
@@ -556,7 +588,7 @@ async function syncDrawer() {
   $("#clock-seg").querySelectorAll("button").forEach(b => b.setAttribute("aria-checked", String(b.dataset.v === S.clock.format)));
   // toggles
   document.querySelectorAll("[data-setting]").forEach(inp => { inp.checked = !!getPath(S, inp.dataset.setting); });
-  $("#weather-opts").hidden = !S.home.showWeather;
+  $("#weather-opts").hidden = !wxAbout || !S.home.showWeather;
   $("#weather-city").value = S.weather.name || "";
   $("#units-seg").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.weather.units)));
   // engines
@@ -662,18 +694,8 @@ function wire() {
     await patch(setPath(S, inp.dataset.setting, inp.checked));
     applyLook(); renderClock(); scheduleClock(); renderEvents(); renderTiles(); renderTip(); renderWeather(); syncDrawer();
   }));
-  $("#weather-save").addEventListener("click", async () => {
-    const name = $("#weather-city").value.trim();
-    if (!name) { await patch({ weather: { name: "", lat: null, lon: null } }); renderWeather(); return; }
-    try {
-      const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=1&language=en`, { credentials: "omit" });
-      const g = (await r.json()).results?.[0];
-      if (!g) { qsToast(`Couldn't find "${name}"`); return; }
-      await patch({ weather: { name: g.name, lat: +g.latitude.toFixed(3), lon: +g.longitude.toFixed(3) } });
-      qsToast(`Weather location: ${g.name}${g.country ? ", " + g.country : ""}`);
-      renderWeather(); syncDrawer();
-    } catch (e) { qsToast("Location lookup failed: " + e.message); }
-  });
+  $("#weather-save").addEventListener("click", findCity);
+  $("#weather-city").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); findCity(); } });
   $("#home-engine").addEventListener("change", async e => { await patch({ home: { searchEngine: e.target.value } }); initSearch(); });
   $("#feed-form").addEventListener("submit", async e => {
     e.preventDefault();

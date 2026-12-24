@@ -1,6 +1,6 @@
 # Quicksilver
 
-A fast, private web browser for Windows, macOS and Linux. Part of the [Mercury Project](https://mercprojects.github.io). In development since 2022.
+A fast, private web browser for Windows, macOS and Linux. Part of the [Mercury Project](https://mercproject.github.io). In development since 2022.
 
 - Vertical tabs, private windows and find in page
 - Built-in blocking of ad and tracking hosts

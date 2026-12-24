@@ -66,7 +66,14 @@ body { background: var(--wp-base, #05090a); color: #eef2f6; }
 #weather .temp { font-size: 26px; font-weight: 300; font-variant-numeric: tabular-nums; }
 #weather .meta { font-size: 12px; color: rgba(233,238,243,.7); line-height: 1.35; }
 #weather .meta b { color: #e9eef3; font-weight: 500; font-size: 13px; }
-#weather .wx { font-size: 26px; line-height: 1; }
+#weather .wx { line-height: 0; color: #e9eef3; }
+#weather .range { white-space: nowrap; }
+#weather .by, #weather .by a { font-size: 11px; color: rgba(233,238,243,.7); }
+#weather .by a { white-space: nowrap; }
+#weather .by a:hover { color: #e9eef3; }
+#weather-found { display: grid; gap: 6px; justify-items: start; }
+#weather-found:empty, #weather-row[hidden] { display: none; }
+#weather-found .btn { max-width: 100%; height: auto; min-height: 28px; text-align: left; white-space: normal; }
 
 /* ---- tiles ---- */
 #tiles-wrap { grid-area: tiles; align-self: center; justify-self: center; width: min(760px, 100%); display: grid; gap: 10px; justify-items: center; }

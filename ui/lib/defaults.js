@@ -26,7 +26,7 @@ const QS_DEFAULTS = Object.freeze({
     showEvents: true, showBookmarks: true, showSearch: true, showTips: true,
     showWeather: false, searchEngine: "", suggestions: true,
   },
-  weather: { mode: "auto", name: "", lat: null, lon: null, units: "celsius" },
+  weather: { mode: "auto", name: "", lat: null, lon: null, tz: null, units: "celsius" },
   calendar: { feeds: [] },        // [{id, name, url, color, lastSync, error}]
 });
 

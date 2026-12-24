@@ -62,6 +62,7 @@ say "Installing Quicksilver to $PREFIX/app"
 rm -rf "$PREFIX/app.new"
 mkdir -p "$PREFIX/app.new"
 cp -r "$SRC/quicksilver.py" "$SRC/extensions.py" "$SRC/updater.py" "$SRC/ext" "$SRC/style.css" "$SRC/ui" "$SRC/branding" "$PREFIX/app.new/"
+for f in mercury_weather.py cities.tsv.gz; do if [[ -f "$SRC/$f" ]]; then cp "$SRC/$f" "$PREFIX/app.new/"; fi; done
 rm -rf "$PREFIX/app"; mv "$PREFIX/app.new" "$PREFIX/app"
 
 mkdir -p "$BIN"

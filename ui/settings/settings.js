@@ -306,6 +306,7 @@ const PAGES = {
     g.append(prefSwitch("devtools", "Developer tools", "Web Inspector: F12 or right-click → Inspect Element."));
     g.append(prefSwitch("javascript", "JavaScript", "Turning this off breaks most modern sites."));
     g.append(prefSwitch("spellcheck", "Spell checking in text fields"));
+    if ("assistant" in P) g.append(prefSwitch("assistant", "Mercury Assistant", "Summaries, questions about the page and writing tools, on Mercury only. Open it with Alt+Shift+A."));
     p.append(g);
     const g2 = group("Engine");
     const t = h(`<table class="kv"><tbody></tbody></table>`);

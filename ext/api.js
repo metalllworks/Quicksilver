@@ -5,7 +5,7 @@
   "use strict";
   if (globalThis.__qsext) return;
   const C = __QS_CONFIG__;
-  const BASE = "chrome-extension://" + C.id + "/";
+  const BASE = C.base || "chrome-extension://" + C.id + "/";
   const handler = () => window.webkit.messageHandlers.qsext;
   const post = (m, a) => handler().postMessage({ t: C.token, m, a: a === undefined ? [] : a });
 
@@ -38,6 +38,15 @@
   const fn = m => (...a) => call(m, a);
   const local = (v, cb) => wrap(v, cb);
 
+  /* WebKitGTK has no requestIdleCallback; extensions written for Chrome call it unguarded. */
+  if (typeof globalThis.requestIdleCallback !== "function") {
+    globalThis.requestIdleCallback = (f, o) => {
+      const t0 = Date.now();
+      return setTimeout(() => f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (Date.now() - t0)) }), 1);
+    };
+    globalThis.cancelIdleCallback = id => clearTimeout(id);
+  }
+
   /* Unknown APIs never throw: any namespace or method not implemented here resolves to undefined. */
   const stub = name => new Proxy({}, {
     get(t, p) {
@@ -46,6 +55,10 @@
       return t[p];
     },
   });
+
+  /* permissions the manifest asks for, required or optional */
+  const asked = new Set([...(C.manifest.permissions || []), ...(C.manifest.optional_permissions || [])].filter(x => typeof x === "string"));
+  if (C.manifest.omnibox) asked.add("omnibox");
 
   /* ---- i18n ------------------------------------------------------------------------------------- */
   const msgs = C.messages || {};
@@ -80,14 +93,14 @@
     onMessage, onConnect,
     onMessageExternal: new Ev(), onConnectExternal: new Ev(),
     onInstalled: new Ev(), onStartup: new Ev(), onSuspend: new Ev(), onUpdateAvailable: new Ev(),
-    getPlatformInfo: cb => local({ os: "linux", arch: "x86-64", nacl_arch: "x86-64" }, cb),
+    getPlatformInfo: cb => local({ os: C.os || "linux", arch: C.arch || "x86-64", nacl_arch: C.arch || "x86-64" }, cb),
     getBrowserInfo: cb => local({ name: "Quicksilver", vendor: "Quicksilver", version: "2.0", buildID: "0" }, cb),
     openOptionsPage: cb => call("runtime.openOptionsPage", [cb]),
     setUninstallURL: (u, cb) => local(undefined, cb),
     reload: () => post("runtime.reload"),
     requestUpdateCheck: cb => local(["no_update"], cb),
     getBackgroundPage: cb => local(C.ctx === "background" ? window : null, cb),
-    getContexts: (f, cb) => local([], cb),
+    getContexts: (f, cb) => call("runtime.getContexts", typeof f === "function" ? [{}, f] : [f || {}, cb]),
   });
 
   /* Long-lived ports (runtime.connect / tabs.connect). */
@@ -198,8 +211,9 @@
     executeScript: (d, cb) => call("scripting.executeScript", [{ ...d, func: d.func ? String(d.func) : undefined, function: undefined, args: d.args || [] }, cb]),
     insertCSS: (d, cb) => call("scripting.insertCSS", [d, cb]),
     removeCSS: (d, cb) => local(undefined, cb),
-    registerContentScripts: (s, cb) => local(undefined, cb), unregisterContentScripts: (s, cb) => local(undefined, typeof s === "function" ? s : cb),
-    getRegisteredContentScripts: (f, cb) => local([], typeof f === "function" ? f : cb),
+    registerContentScripts: fn("scripting.registerContentScripts"), updateContentScripts: fn("scripting.updateContentScripts"),
+    unregisterContentScripts: (f, cb) => call("scripting.unregisterContentScripts", typeof f === "function" ? [null, f] : [f, cb]),
+    getRegisteredContentScripts: (f, cb) => call("scripting.getRegisteredContentScripts", typeof f === "function" ? [null, f] : [f, cb]),
     ExecutionWorld: { ISOLATED: "ISOLATED", MAIN: "MAIN" },
   };
 
@@ -280,13 +294,280 @@
     commands: { getAll: cb => local(Object.entries(C.manifest.commands || {}).map(([name, c]) => ({ name, description: c.description || "", shortcut: "" })), cb), onCommand: new Ev() },
   };
 
-  const root = new Proxy(api, { get: (t, p) => (p in t || typeof p !== "string" ? t[p] : (t[p] = stub(p))) });
+  if (C.os !== "win") {
+    if (asked.has("cookies")) api.cookies = {
+      get: fn("cookies.get"), getAll: fn("cookies.getAll"), set: fn("cookies.set"), remove: fn("cookies.remove"), getAllCookieStores: fn("cookies.getAllCookieStores"),
+      onChanged: new Ev(), SameSiteStatus: { NO_RESTRICTION: "no_restriction", LAX: "lax", STRICT: "strict", UNSPECIFIED: "unspecified" },
+      OnChangedCause: { EVICTED: "evicted", EXPIRED: "expired", EXPLICIT: "explicit", EXPIRED_OVERWRITE: "expired_overwrite", OVERWRITE: "overwrite" },
+    };
+    if (C.ctx === "background" && C.firefox) api.contentScripts = {
+      register: (o, cb) => call("contentScripts.register", [o, cb], id => ({ unregister: () => post("contentScripts.unregister", [id]) })),
+    };
+    Object.assign(api.permissions, { contains: fn("permissions.contains"), request: fn("permissions.request"), remove: fn("permissions.remove"), getAll: fn("permissions.getAll") });
+    const nav = () => ({ onBeforeNavigate: new Ev(), onCommitted: new Ev(), onDOMContentLoaded: new Ev(), onCompleted: new Ev(), onErrorOccurred: new Ev(),
+                         onCreatedNavigationTarget: new Ev(), onReferenceFragmentUpdated: new Ev(), onTabReplaced: new Ev(), onHistoryStateUpdated: new Ev() });
+    api.webNavigation = { ...nav(), getFrame: fn("webNavigation.getFrame"), getAllFrames: fn("webNavigation.getAllFrames") };
+    api.offscreen = {
+      createDocument: fn("offscreen.createDocument"), hasDocument: fn("offscreen.hasDocument"), closeDocument: fn("offscreen.closeDocument"),
+      Reason: Object.fromEntries(["TESTING", "AUDIO_PLAYBACK", "IFRAME_SCRIPTING", "DOM_SCRAPING", "BLOBS", "DOM_PARSER", "USER_MEDIA", "DISPLAY_MEDIA", "WEB_RTC",
+                                  "CLIPBOARD", "LOCAL_STORAGE", "WORKERS", "BATTERY_STATUS", "MATCH_MEDIA", "GEOLOCATION"].map(k => [k, k])),
+    };
+    api.sidePanel = {
+      open: fn("sidePanel.open"), setOptions: fn("sidePanel.setOptions"), getOptions: fn("sidePanel.getOptions"),
+      setPanelBehavior: fn("sidePanel.setPanelBehavior"), getPanelBehavior: fn("sidePanel.getPanelBehavior"),
+    };
+  }
+
+  if (C.os !== "win") {
+    const setting = k => {
+      const st = { onChange: new Ev() };
+      st.get = (d, cb) => call("privacy.get", [k, typeof d === "function" ? d : cb]);
+      st.set = (d, cb) => call("privacy.set", [k, d && d.value, cb]);
+      st.clear = (d, cb) => call("privacy.clear", [k, typeof d === "function" ? d : cb]);
+      return st;
+    };
+    const group = (g, keys) => Object.fromEntries(keys.map(k => [k, setting(g + "." + k)]));
+    api.privacy = {
+      network: group("network", ["networkPredictionEnabled", "webRTCIPHandlingPolicy"]),
+      services: group("services", ["alternateErrorPagesEnabled", "autofillAddressEnabled", "autofillCreditCardEnabled", "autofillEnabled", "passwordSavingEnabled",
+                                   "safeBrowsingEnabled", "safeBrowsingExtendedReportingEnabled", "searchSuggestEnabled", "spellingServiceEnabled", "translationServiceEnabled"]),
+      websites: group("websites", ["hyperlinkAuditingEnabled", "referrersEnabled", "thirdPartyCookiesAllowed", "doNotTrackEnabled", "protectedContentEnabled",
+                                   "topicsEnabled", "fledgeEnabled", "adMeasurementEnabled"]),
+      IPHandlingPolicy: { DEFAULT: "default", DEFAULT_PUBLIC_AND_PRIVATE_INTERFACES: "default_public_and_private_interfaces",
+                          DEFAULT_PUBLIC_INTERFACE_ONLY: "default_public_interface_only", DISABLE_NON_PROXIED_UDP: "disable_non_proxied_udp" },
+    };
+  }
+
+  {
+    const d = m => fn("dnr." + m);
+    api.declarativeNetRequest = {
+      MAX_NUMBER_OF_DYNAMIC_RULES: 30000, MAX_NUMBER_OF_SESSION_RULES: 5000, MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES: 5000, MAX_NUMBER_OF_UNSAFE_SESSION_RULES: 5000,
+      MAX_NUMBER_OF_REGEX_RULES: 1000, MAX_NUMBER_OF_STATIC_RULESETS: 100, MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50, GUARANTEED_MINIMUM_STATIC_RULES: 30000,
+      DYNAMIC_RULESET_ID: "_dynamic", SESSION_RULESET_ID: "_session",
+      RuleActionType: { BLOCK: "block", REDIRECT: "redirect", ALLOW: "allow", UPGRADE_SCHEME: "upgradeScheme", MODIFY_HEADERS: "modifyHeaders", ALLOW_ALL_REQUESTS: "allowAllRequests" },
+      ResourceType: { MAIN_FRAME: "main_frame", SUB_FRAME: "sub_frame", STYLESHEET: "stylesheet", SCRIPT: "script", IMAGE: "image", FONT: "font", OBJECT: "object", XMLHTTPREQUEST: "xmlhttprequest", PING: "ping", CSP_REPORT: "csp_report", MEDIA: "media", WEBSOCKET: "websocket", WEBTRANSPORT: "webtransport", WEBBUNDLE: "webbundle", OTHER: "other" },
+      DomainType: { FIRST_PARTY: "firstParty", THIRD_PARTY: "thirdParty" },
+      getEnabledRulesets: d("getEnabledRulesets"), updateEnabledRulesets: d("updateEnabledRulesets"),
+      getDynamicRules: d("getDynamicRules"), updateDynamicRules: d("updateDynamicRules"),
+      getSessionRules: d("getSessionRules"), updateSessionRules: d("updateSessionRules"),
+      isRegexSupported: d("isRegexSupported"), getAvailableStaticRuleCount: d("getAvailableStaticRuleCount"),
+      getMatchedRules: d("getMatchedRules"), setExtensionActionOptions: d("setExtensionActionOptions"), testMatchOutcome: d("testMatchOutcome"),
+      onRuleMatchedDebug: new Ev(),
+    };
+  }
+
+  if (C.ctx === "devtools") {
+    const onNavigated = new Ev();
+    const panels = [];
+    api.webNavigation.onCommitted.addListener(d => { if (d.tabId === C.tabId) onNavigated._fire(d.url); });
+    const evalIn = (code, o, cb) => {
+      if (typeof o === "function") cb = o;
+      post("devtools.eval", [String(code)]).then(r => cb && ("x" in r ? cb(undefined, { isException: true, value: r.x }) : cb(r.v, undefined)),
+        e => cb && cb(undefined, { isError: true, code: "E_PROTOCOLERROR", description: errText(e) }));
+    };
+    let strip = null, body = null;
+    const show = p => {
+      for (const q of panels) {
+        const on = q === p;
+        q.tab.setAttribute("aria-selected", on);
+        q.frame.hidden = !on;
+        if (!on && q.on) q.panel.onHidden._fire();
+        if (on && q.ready && !q.on) q.panel.onShown._fire(q.frame.contentWindow);
+        q.on = on && q.ready;
+      }
+    };
+    const chromeUi = () => {
+      if (strip) return;
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;inset:0;z-index:2147483647";
+      const root = host.attachShadow({ mode: "closed" });
+      root.innerHTML = `<style>
+        :host{display:flex;flex-direction:column;background:#111614;color:#fff;font:13px system-ui,sans-serif}
+        nav{display:flex;gap:6px;padding:8px}
+        button{all:unset;cursor:pointer;padding:6px 14px;border-radius:14px;color:#ffffffb0;border:1px solid transparent}
+        button:hover{color:#fff}
+        button:focus-visible{outline:2px solid #fff}
+        button[aria-selected=true]{color:#fff;background:#ffffff14;border-color:#ffffff30;border-top-color:#ffffff80;border-left-color:#ffffff60}
+        main{flex:1;position:relative} iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff} iframe[hidden]{display:none}
+      </style><nav role="tablist"></nav><main></main>`;
+      strip = root.querySelector("nav"); body = root.querySelector("main");
+      (document.body || document.documentElement).append(host);
+    };
+    const create = (title, icon, page, cb) => {
+      chromeUi();
+      const panel = { onShown: new Ev(), onHidden: new Ev(), onSearch: new Ev(), createStatusBarButton: () => ({ onClicked: new Ev(), update() {} }), show: () => show(p) };
+      const p = { panel, ready: false, on: false, tab: document.createElement("button"), frame: document.createElement("iframe") };
+      p.tab.textContent = title; p.tab.setAttribute("role", "tab"); p.tab.onclick = () => show(p);
+      p.frame.hidden = true; p.frame.src = new URL(page, BASE).href;
+      p.frame.onload = () => { p.ready = true; if (p.tab.getAttribute("aria-selected") === "true") show(p); };
+      panels.push(p); strip.append(p.tab); body.append(p.frame);
+      if (panels.length === 1) p.tab.setAttribute("aria-selected", "true");
+      return wrap(panel, cb);
+    };
+    api.devtools = {
+      inspectedWindow: { tabId: C.tabId, eval: evalIn, reload: () => api.tabs.reload(C.tabId), getResources: cb => local([], cb), onResourceAdded: new Ev(), onResourceContentCommitted: new Ev() },
+      network: { onNavigated, onRequestFinished: new Ev(), getHAR: cb => local({ entries: [] }, cb) },
+      panels: {
+        create, themeName: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default", onThemeChanged: new Ev(),
+        elements: { onSelectionChanged: new Ev() }, sources: { onSelectionChanged: new Ev() }, openResource: (u, l, c, cb) => local(undefined, typeof c === "function" ? c : cb), setOpenResourceHandler() {},
+      },
+    };
+  }
+
+  /* Extensions feature-detect (`if (browser.publicSuffix)`), so a namespace Quicksilver lacks is undefined, as in Chrome,
+     unless the manifest asked for its permission: then it answers quietly instead of throwing. */
+  const QUIET = new Set(["bookmarks", "browsingData", "contentSettings", "cookies", "debugger", "declarativeContent", "desktopCapture", "fontSettings", "gcm", "history",
+    "identity", "management", "omnibox", "pageCapture", "power", "proxy", "search", "sessions", "tabCapture", "tabGroups", "topSites", "tts", "webRequest"]);
+  if (asked.has("fontSettings") && C.os !== "win") {
+    api.fontSettings = stub("fontSettings"); api.fontSettings.getFontList = fn("fonts.list");
+  }
+  if (asked.has("nativeMessaging")) {
+    const gone = "Specified native messaging host not found.";
+    runtime.sendNativeMessage = (h, m, cb) => wrap(Promise.reject(new Error(gone)), cb);
+    runtime.connectNative = h => {
+      const port = { name: h, onMessage: new Ev(), onDisconnect: new Ev(), postMessage() {}, disconnect() {} };
+      setTimeout(() => { runtime.lastError = { message: gone }; port.error = { message: gone }; port.onDisconnect._fire(port); runtime.lastError = undefined; }, 0);
+      return port;
+    };
+  }
+  const root = new Proxy(api, { get: (t, p) => (p in t || typeof p !== "string" ? t[p] : QUIET.has(p) && asked.has(p) ? (t[p] = stub(p)) : undefined) });
   globalThis.chrome = root;
   globalThis.browser = root;
 
   /* storage.onChanged also fires area.onChanged */
   const sc = storage.onChanged._fire.bind(storage.onChanged);
   storage.onChanged._fire = (changes, name) => { sc(changes, name); storage[name] && storage[name].onChanged && storage[name].onChanged._fire(changes); };
+
+  if (C.os === "win" && C.ctx !== "content") {
+    /* Extension pages on Windows reach other sites through Quicksilver, limited to the hosts the extension declared. */
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    const toB64 = buf => { const b = new Uint8Array(buf); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+    const fromB64 = s => { const t = atob(s || ""); const b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return b; };
+    const elsewhere = u => { try { const x = new URL(u, location.href); return /^https?:$/.test(x.protocol) && x.origin !== location.origin; } catch (e) { return false; } };
+    const skip = new Set(["content-encoding", "content-length", "transfer-encoding"]);
+    const viaQuicksilver = async (url, method, headers, body, signal) => {
+      if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      let r;
+      try { r = await post("net.fetch", [url, method, headers, body]); } catch (e) { throw new TypeError("Failed to fetch"); }
+      if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      return r;
+    };
+    globalThis.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (!elsewhere(req.url)) return nativeFetch(input, init);
+      const body = req.method === "GET" || req.method === "HEAD" ? null : toB64(await req.arrayBuffer());
+      const r = await viaQuicksilver(req.url, req.method, [...req.headers], body, req.signal);
+      const empty = req.method === "HEAD" || [101, 204, 205, 304].includes(r.status);
+      const res = new Response(empty ? null : fromB64(r.body), { status: r.status, statusText: r.statusText, headers: r.headers.filter(([k]) => !skip.has(k.toLowerCase())) });
+      Object.defineProperty(res, "url", { value: r.url });
+      Object.defineProperty(res, "redirected", { value: r.url !== req.url });
+      return res;
+    };
+    const NativeXHR = globalThis.XMLHttpRequest;
+    globalThis.XMLHttpRequest = class extends EventTarget {
+      constructor() {
+        super();
+        this._x = null; this._h = []; this._rh = []; this._state = 0; this._status = 0; this._statusText = ""; this._body = null; this._url = "";
+        this.responseType = ""; this.timeout = 0; this.withCredentials = false; this.upload = new EventTarget();
+        for (const n of ["readystatechange", "load", "error", "abort", "timeout", "loadend", "loadstart", "progress"]) this["on" + n] = null;
+      }
+      _fire(n) { const ev = new Event(n); this.dispatchEvent(ev); if (typeof this["on" + n] === "function") this["on" + n].call(this, ev); }
+      _wire(x) {
+        for (const n of ["readystatechange", "load", "error", "abort", "timeout", "loadend", "loadstart", "progress"]) x.addEventListener(n, () => this._fire(n));
+        return x;
+      }
+      open(method, url, async = true, user, pass) {
+        this._m = String(method).toUpperCase(); this._u = new URL(url, location.href).href;
+        if (!elsewhere(this._u) || async === false) {
+          this._x = this._wire(new NativeXHR());
+          this._x.open(method, url, async, user, pass);
+          return;
+        }
+        this._x = null; this._h = []; this._state = 1; this._fire("readystatechange");
+      }
+      setRequestHeader(k, v) { if (this._x) return this._x.setRequestHeader(k, v); this._h.push([k, String(v)]); }
+      overrideMimeType(m) { if (this._x) this._x.overrideMimeType(m); }
+      getResponseHeader(k) { if (this._x) return this._x.getResponseHeader(k); const f = this._rh.filter(([n]) => n.toLowerCase() === String(k).toLowerCase()); return f.length ? f.map(([, v]) => v).join(", ") : null; }
+      getAllResponseHeaders() { if (this._x) return this._x.getAllResponseHeaders(); return this._rh.map(([k, v]) => k.toLowerCase() + ": " + v + "\r\n").join(""); }
+      abort() { if (this._x) return this._x.abort(); if (this._state && this._state < 4) { this._aborted = true; this._state = 4; this._fire("readystatechange"); this._fire("abort"); this._fire("loadend"); } }
+      async send(data) {
+        if (this._x) {
+          this._x.responseType = this.responseType; this._x.timeout = this.timeout; this._x.withCredentials = this.withCredentials;
+          return this._x.send(data);
+        }
+        let body = null;
+        if (data != null && this._m !== "GET" && this._m !== "HEAD") {
+          const req = new Request(this._u, { method: this._m, body: data, headers: this._h });
+          body = toB64(await req.arrayBuffer());
+          if (!this._h.some(([k]) => k.toLowerCase() === "content-type") && req.headers.get("content-type")) this._h.push(["Content-Type", req.headers.get("content-type")]);
+        }
+        this._fire("loadstart");
+        let timer = null, timedOut = false;
+        if (this.timeout > 0) timer = setTimeout(() => { timedOut = true; }, this.timeout);
+        let r = null;
+        try { r = await viaQuicksilver(this._u, this._m, this._h, body); } catch (e) { r = null; }
+        clearTimeout(timer);
+        if (this._aborted) return;
+        if (timedOut || !r) {
+          this._state = 4; this._fire("readystatechange"); this._fire(timedOut ? "timeout" : "error"); this._fire("loadend");
+          return;
+        }
+        this._status = r.status; this._statusText = r.statusText; this._rh = r.headers; this._url = r.url;
+        this._bytes = fromB64(r.body);
+        this._state = 2; this._fire("readystatechange");
+        this._state = 3; this._fire("readystatechange");
+        this._state = 4; this._fire("readystatechange"); this._fire("load"); this._fire("loadend");
+      }
+      _text() { return new TextDecoder().decode(this._bytes || new Uint8Array()); }
+      get readyState() { return this._x ? this._x.readyState : this._state; }
+      get status() { return this._x ? this._x.status : this._status; }
+      get statusText() { return this._x ? this._x.statusText : this._statusText; }
+      get responseURL() { return this._x ? this._x.responseURL : this._url; }
+      get responseXML() { return this._x ? this._x.responseXML : this._state === 4 ? new DOMParser().parseFromString(this._text(), "text/xml") : null; }
+      get responseText() { return this._x ? this._x.responseText : this._state === 4 ? this._text() : ""; }
+      get response() {
+        if (this._x) return this._x.response;
+        if (this._state !== 4) return this.responseType === "" || this.responseType === "text" ? "" : null;
+        const t = this.getResponseHeader("content-type") || "";
+        switch (this.responseType) {
+          case "json": try { return JSON.parse(this._text()); } catch (e) { return null; }
+          case "arraybuffer": return this._bytes.buffer;
+          case "blob": return new Blob([this._bytes], { type: t });
+          case "document": return new DOMParser().parseFromString(this._text(), t.includes("xml") ? "text/xml" : "text/html");
+          default: return this._text();
+        }
+      }
+    };
+    for (const [k, v] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })) globalThis.XMLHttpRequest[k] = v;
+  }
+
+  if (C.os !== "win" && C.ctx !== "content") {
+    /* WebKit counts every site as third-party to an extension page and withholds its cookies. Requests that ask for them go
+       through Quicksilver, which adds them only for hosts the extension may access. */
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    const toB64 = buf => { const b = new Uint8Array(buf); let t = ""; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(t); };
+    globalThis.fetch = async (input, init) => {
+      const creds = (init && init.credentials) || (input instanceof Request ? input.credentials : "same-origin");
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (creds !== "include" || !/^https?:$/.test(url.protocol)) return nativeFetch(input, init);
+      const req = new Request(input instanceof Request ? input.clone() : input, init);
+      if (req.redirect !== "follow") return nativeFetch(input, init);
+      const body = req.method === "GET" || req.method === "HEAD" ? null : toB64(await req.arrayBuffer());
+      const aborted = () => new DOMException("The operation was aborted.", "AbortError");
+      if (req.signal.aborted) throw aborted();
+      let r;
+      try {
+        r = await Promise.race([post("net.fetch", [req.url, req.method, [...req.headers], body]), new Promise((_, no) => req.signal.addEventListener("abort", () => no(aborted())))]);
+      } catch (e) { if (e && e.name === "AbortError") throw e; throw new TypeError("Failed to fetch"); }
+      if (r.denied) return nativeFetch(input, init);
+      const skip = new Set(["content-encoding", "content-length", "transfer-encoding", "set-cookie"]);
+      const res = new Response(req.method === "HEAD" || [101, 204, 205, 304].includes(r.status) ? null : Uint8Array.from(atob(r.body), c => c.charCodeAt(0)),
+        { status: r.status, statusText: r.statusText, headers: r.headers.filter(([k]) => !skip.has(k.toLowerCase())) });
+      Object.defineProperty(res, "url", { value: r.url });
+      Object.defineProperty(res, "redirected", { value: r.url !== req.url });
+      return res;
+    };
+  }
 
   if (C.ctx === "background") {
     /* Service-worker globals, so MV3 background scripts run as a page. */

@@ -1,12 +1,11 @@
 """Quicksilver updates from its GitHub releases.
-The newest release is read from GitHub's public API; a download is only installed if its SHA-256 matches the digest GitHub lists for it.
+The newest release with a package for this kind of install is read from GitHub's public API; a download is only installed if its SHA-256 matches the digest GitHub lists for it.
 Packaged installs (.deb, Arch package) are updated through the package manager with pkexec; a per-user install gets the release page.
     python3 updater.py check | install | --selftest"""
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
-REPO = "MercProjects/Quicksilver"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
-PAGE = f"https://github.com/{REPO}/releases/latest"
+REPO = "metalllworks/Quicksilver"
+API = f"https://api.github.com/repos/{REPO}/releases?per_page=50"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -14,12 +13,27 @@ def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)) or (0,)
 
 
-def latest(timeout=20):
-    """Returns (version, {asset name: (url, sha256, size)}) for the newest published release."""
+def page(version):
+    return f"https://github.com/{REPO}/releases/tag/v{version}"
+
+
+def newest(releases, kind):
+    """The newest published release that has a package for this kind of install: (version, {asset name: (url, sha256, size)}). Some releases
+    are for other systems only. Mercury and per-user installs go by the .deb, which every Linux release has."""
+    best = "0", {}
+    for d in releases:
+        v = d["tag_name"].lstrip("v")
+        if d.get("draft") or d.get("prerelease") or vtuple(v) <= vtuple(best[0]):
+            continue
+        assets = {a["name"]: (a["browser_download_url"], (a.get("digest") or "").removeprefix("sha256:"), a["size"]) for a in d.get("assets", [])}
+        if pick(v, assets, kind if kind == "pacman" else "deb"):
+            best = v, assets
+    return best
+
+
+def latest(kind=None, timeout=20):
     rq = urllib.request.Request(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "Quicksilver-updater"})
-    d = json.load(urllib.request.urlopen(rq, timeout=timeout))
-    assets = {a["name"]: (a["browser_download_url"], (a.get("digest") or "").removeprefix("sha256:"), a["size"]) for a in d.get("assets", [])}
-    return d["tag_name"].lstrip("v"), assets
+    return newest(json.load(urllib.request.urlopen(rq, timeout=timeout)), kind or install_kind())
 
 
 def install_kind():
@@ -88,6 +102,11 @@ def selftest():
         except ValueError: pass
     assets = {"quicksilver_2.2.0_all.deb": ("u", "s", 1), "quicksilver-2.2.0-1-any.pkg.tar.zst": ("u2", "s2", 2)}
     assert pick("2.2.0", assets, "deb")[0].endswith(".deb") and pick("2.2.0", assets, "pacman")[1] == "u2" and pick("2.2.0", assets, "user") is None
+    rel = lambda v, *names, **k: {"tag_name": "v" + v, "assets": [{"name": n, "browser_download_url": n, "digest": "sha256:" + good, "size": 1} for n in names], **k}
+    deb, arch = "quicksilver_%s_all.deb", "quicksilver-%s-1-any.pkg.tar.zst"
+    rels = [rel("2.5.0", "Quicksilver-Setup.exe"), rel("2.4.9", deb % "2.4.9", draft=True), rel("2.4.8", deb % "2.4.8", prerelease=True), rel("2.3.0", deb % "2.3.0", arch % "2.3.0"),
+            rel("2.4.10", deb % "2.4.10"), rel("2.4.4", deb % "2.4.4", arch % "2.4.4")]
+    assert [newest(rels, k)[0] for k in ("deb", "pacman", "user", "mercury")] == ["2.4.10", "2.4.4", "2.4.10", "2.4.10"] and newest([], "deb") == ("0", {})
     srv.shutdown(); shutil.rmtree(t); print("updater selftest ok")
 
 

@@ -88,10 +88,12 @@
         <label class="row toggle">Search bar <input type="checkbox" class="switch" data-setting="home.showSearch"></label>
         <label class="row toggle">Search suggestions <input type="checkbox" class="switch" data-setting="home.suggestions"></label>
         <label class="row toggle">Tips <input type="checkbox" class="switch" data-setting="home.showTips"></label>
-        <label class="row toggle">Weather <input type="checkbox" class="switch" data-setting="home.showWeather"></label>
+        <label class="row toggle" id="weather-row" hidden>Weather <input type="checkbox" class="switch" data-setting="home.showWeather"></label>
         <div id="weather-opts" class="sub">
           <label class="label" for="weather-city">Weather location (blank = detect)</label>
           <div class="row small-gap"><input id="weather-city" class="field" placeholder="e.g. Lisbon"><button class="btn small" id="weather-save" type="button">Set</button></div>
+          <div id="weather-found"></div>
+          <p class="hint">The search stays on this PC. Then MET Norway gets the place's rounded position and your internet address, and keeps them in its logs. Cities from <a href="https://www.geonames.org/">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
           <div class="seg compact" id="units-seg"><button data-v="celsius">°C</button><button data-v="fahrenheit">°F</button></div>
         </div>
         <label class="label" for="home-engine">Home search engine</label>

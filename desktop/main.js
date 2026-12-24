@@ -179,12 +179,15 @@ ipcMain.on("cmd", (e, op, a) => {
 });
 
 // Updates from GitHub releases: checked once a day and from the menu. A download is used only if its SHA-256 matches the digest GitHub lists.
-const RELEASE_API = "https://api.github.com/repos/MercProjects/Quicksilver/releases/latest", RELEASE_PAGE = "https://github.com/MercProjects/Quicksilver/releases/latest";
+const RELEASE_API = "https://api.github.com/repos/metalllworks/Quicksilver/releases?per_page=50", RELEASE_PAGE = "https://github.com/metalllworks/Quicksilver/releases/tag/";
 const newer = (a, b) => {
   const x = a.split(/\D+/).filter(Boolean).map(Number), y = b.split(/\D+/).filter(Boolean).map(Number);
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
   return false;
 };
+// The newest published release with this system's file: some releases are for other systems only.
+const newest = (releases, file) => releases.filter(d => !d.draft && !d.prerelease && (d.assets || []).some(a => a.name === file))
+  .reduce((best, d) => !best || newer(d.tag_name, best.tag_name) ? d : best, null);
 async function checkUpdates(manual) {
   if (!manual && Date.now() - (prefs.updateChecked || 0) < 86400000) return;
   prefs.updateChecked = Date.now(); savePrefs();
@@ -192,15 +195,15 @@ async function checkUpdates(manual) {
   try {
     const r = await net.fetch(RELEASE_API, { headers: { Accept: "application/vnd.github+json" } });
     if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
-    const d = await r.json(), v = String(d.tag_name).replace(/^v/, ""), have = app.getVersion();
-    if (!newer(v, have)) { if (manual) await dialog.showMessageBox({ type: "info", message: `Quicksilver ${have} is the newest version.` }); return; }
     const installed = process.platform === "win32" && fs.existsSync(path.join(path.dirname(process.execPath), "Uninstall Quicksilver.exe"));
-    const name = installed ? "Quicksilver-Setup.exe" : process.platform === "darwin" ? (process.arch === "arm64" ? "Quicksilver-macOS-AppleSilicon.dmg" : "Quicksilver-macOS-Intel.dmg") : "";
-    const asset = (d.assets || []).find(a => a.name === name);
+    const file = { win32: installed ? "Quicksilver-Setup.exe" : "Quicksilver-Windows-portable.zip", darwin: process.arch === "arm64" ? "Quicksilver-macOS-AppleSilicon.dmg" : "Quicksilver-macOS-Intel.dmg" }[process.platform] || "Quicksilver-Linux-x64.tar.gz";
+    const d = newest(await r.json(), file), v = d ? d.tag_name.replace(/^v/, "") : "0", have = app.getVersion();
+    if (!newer(v, have)) { if (manual) await dialog.showMessageBox({ type: "info", message: `Quicksilver ${have} is the newest version.` }); return; }
+    const asset = installed || process.platform === "darwin" ? d.assets.find(a => a.name === file) : null;
     const how = !asset ? "Get it from the download page." : installed ? "It downloads, installs and reopens by itself." : "When it has downloaded, the disk image opens: drag Quicksilver into Applications.";
     const { response } = await dialog.showMessageBox({ type: "info", message: `Quicksilver ${v} is out`, detail: `You have ${have}. ${how}`, buttons: [asset ? "Update now" : "Open download page", "Later"], defaultId: 0, cancelId: 1 });
     if (response) return;
-    if (!asset) return void shell.openExternal(RELEASE_PAGE);
+    if (!asset) return void shell.openExternal(RELEASE_PAGE + d.tag_name);
     const sha = String(asset.digest || "").replace(/^sha256:/, "");
     if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("GitHub didn't list a checksum for the download, so it wasn't used.");
     busy(true);
@@ -208,9 +211,9 @@ async function checkUpdates(manual) {
     if (!res.ok) throw new Error(`The download failed (${res.status}).`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length !== asset.size || crypto.createHash("sha256").update(buf).digest("hex") !== sha) throw new Error("The download doesn't match the release's checksum, so it wasn't used.");
-    const file = path.join(app.getPath("temp"), asset.name); fs.writeFileSync(file, buf);
-    if (installed) { spawn(file, ["/S"], { detached: true, stdio: "ignore" }).unref(); app.quit(); }
-    else await shell.openPath(file);
+    const saved = path.join(app.getPath("temp"), asset.name); fs.writeFileSync(saved, buf);
+    if (installed) { spawn(saved, ["/S"], { detached: true, stdio: "ignore" }).unref(); app.quit(); }
+    else await shell.openPath(saved);
   } catch (e) {
     if (manual) dialog.showMessageBox({ type: "warning", message: "Quicksilver couldn't update", detail: String(e?.message || e) });
   } finally { busy(false); }

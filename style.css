@@ -18,6 +18,7 @@ headerbar.toolbar {
   min-height: 46px; padding: 4px 10px 2px;
 }
 window.private headerbar.toolbar { background-image: linear-gradient(to bottom, mix(@qs_bg2, #6b5bd6, 0.18), @qs_bg2); }
+window.tor headerbar.toolbar { background-image: linear-gradient(to bottom, mix(@qs_bg2, #7d4698, 0.24), @qs_bg2); }
 
 /* round glass buttons */
 headerbar.toolbar button {
@@ -156,3 +157,36 @@ window.collapsed .sidebar-foot { margin: 4px 4px 8px; }
 popover.ext-popup { padding: 0; border-radius: 14px; }
 /* Breeze paints labels in selected/backdrop list rows with its blue highlight; tab titles follow the row instead. */
 list.tabs row label, list.tabs row:selected label, list.tabs row:backdrop label, list.tabs row:selected:backdrop label { color: inherit; }
+
+/* Mercury Assistant: dark see-through glass over the page, with a thin rim lit from the top left, in both themes */
+.assist {
+  margin: 12px; padding: 14px; border-radius: 26px; color: #fff;
+  background-color: rgba(16,18,24,0.88);
+  border: 1px solid; border-color: rgba(255,255,255,0.42) rgba(255,255,255,0.12) rgba(255,255,255,0.12) rgba(255,255,255,0.34);
+  box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+}
+.assist label { color: #fff; }
+@define-color placeholder_text_color #969ea4;   /* readable on the panel and in the light theme's fields */
+.assist label selection { background-color: rgba(255,255,255,0.28); color: #fff; }
+.assist .assist-title { font-weight: 600; font-size: 14px; }
+.assist .assist-name { font-weight: 600; }
+.assist .assist-dim { color: rgba(255,255,255,0.72); font-size: 12px; }
+.assist .assist-tile {
+  padding: 12px; border-radius: 18px; background-color: rgba(255,255,255,0.07);
+  border: 1px solid; border-color: rgba(255,255,255,0.26) rgba(255,255,255,0.08) rgba(255,255,255,0.08) rgba(255,255,255,0.20);
+}
+.assist button {
+  min-height: 30px; padding: 2px 8px; border-radius: 999px; color: #fff; text-shadow: none; -gtk-icon-shadow: none;
+  background-image: none; background-color: rgba(255,255,255,0.10); box-shadow: none;
+  border: 1px solid; border-color: rgba(255,255,255,0.30) rgba(255,255,255,0.10) rgba(255,255,255,0.10) rgba(255,255,255,0.24);
+}
+.assist button:hover { background-color: rgba(255,255,255,0.20); }
+.assist button:active { background-color: rgba(255,255,255,0.30); }
+.assist button.image-button { min-width: 30px; padding: 0; }
+.assist button.main, .assist button.main label { background-color: #fff; color: #14161c; }
+.assist entry {
+  min-height: 34px; padding: 0 14px; border-radius: 999px; color: #fff; caret-color: #fff; background-image: none; background-color: rgba(255,255,255,0.08); box-shadow: none;
+  border: 1px solid; border-color: rgba(255,255,255,0.30) rgba(255,255,255,0.10) rgba(255,255,255,0.10) rgba(255,255,255,0.24);
+}
+.assist entry:focus { border-color: rgba(255,255,255,0.75); }
+.assist scrolledwindow, .assist viewport { background: none; border: none; }
